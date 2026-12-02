@@ -8,3 +8,4 @@ description = "Fixture crate for the cleanroom-ai Rust pack."
 
 [dependencies]
 itoa = "1"
+option-ext = "0.2"
