@@ -9,8 +9,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "git+https://github.com/nvzqz/static-assertions?rev=a867e97a1b3c2e0c76b7a154abdf4e422b78e5f2#a867e97a1b3c2e0c76b7a154abdf4e422b78e5f2"
+
+[[package]]
 name = "x"
 version = "0.1.0"
 dependencies = [
  "itoa",
+ "static_assertions",
 ]
