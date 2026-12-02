@@ -31,16 +31,45 @@ take effect on the next pull request.
 
 ## Verification status
 
-The design behind v0.1 left the following open until an end-to-end run against real pull requests.
-Until this section says otherwise, treat each item as unverified:
+The design behind v0.1 left six questions open until an end-to-end run against real pull requests. The run
+on 2026-12-03 used the pinned `actions/checkout` v7.0.1 and `cargo-deny-action` v2.1.5 (which ships
+cargo-deny 0.22.2). Pull request numbers below are in this repository; "private test repository" is a
+separate private repository with the pack installed at its root.
 
-1. cargo-deny accepting `--config` in the position the workflow uses, and this `deny.toml` against the
-   cargo-deny version the action ships.
-2. Which working directory cargo-deny gives `cargo metadata`. `prepare-tree.sh` removes the pull request's
-   `.cargo/` either way.
-3. Whether a `rust-toolchain.toml` in the pull request tree can change the toolchain the action runs.
-   `prepare-tree.sh` removes it either way.
-4. The one-shot credential fetch of the pull request head on a private repository.
-5. Whether a bare `Cargo.toml` line in `CODEOWNERS` matches at every depth.
-6. GitHub plan limits for rulesets and code-owner enforcement on private repositories, and whether a
-   ruleset can restrict merge methods.
+1. **`--config` position: the design was wrong; fixed.** cargo-deny 0.22.2 rejects `--config` after the
+   check names ("unexpected argument '--config' found"). It is a top-level option, so the workflow passes it
+   in the action's `arguments` input. With that, this `deny.toml` loads and is enforced: pull requests
+   [#2](https://github.com/finalseries/cleanroom-ai/pull/2) and
+   [#8](https://github.com/finalseries/cleanroom-ai/pull/8) failed on `licenses`,
+   [#3](https://github.com/finalseries/cleanroom-ai/pull/3) on `sources`, and
+   [#1](https://github.com/finalseries/cleanroom-ai/pull/1) passed.
+2. **The pull request's `.cargo/` is read if it is not removed.** In a test that skipped `prepare-tree.sh`,
+   a `.cargo/config.toml` next to the manifest was read and the program it named as `build.rustc` ran.
+   With `prepare-tree.sh`, the same kind of file never ran
+   ([#7](https://github.com/finalseries/cleanroom-ai/pull/7)).
+3. **A `rust-toolchain.toml` in the tree changes the toolchain if it is not removed.** In tests that skipped
+   `prepare-tree.sh`, a toolchain file pointing at a directory in the tree made the action run that
+   directory's `cargo` and `rustc`, and a toolchain file naming another channel made the action install
+   and use that channel. `prepare-tree.sh` removes these files.
+4. **The one-shot credential fetch works on a private repository.** In the private test repository,
+   `cleanroom-deps` fetched the pull request head with the job token passed to that one command; a clean
+   pull request passed and one adding a dependency off the allowlist failed on `licenses`.
+5. **A bare `Cargo.toml` line matches at any depth.** GitHub labels
+   `packs/rust/fixture/crates/x/Cargo.toml` "Owned by ... (from CODEOWNERS line 6)", the bare `Cargo.toml`
+   line ([#10](https://github.com/finalseries/cleanroom-ai/pull/10)). The `.cargo/` line matched both
+   `.cargo/config.toml` and `packs/rust/fixture/.cargo/config.toml`.
+6. **Plan limits: on the GitHub Free plan, a private repository gets no ruleset and no branch protection.**
+   Creating either for the private test repository failed with "Upgrade to GitHub Pro or make this
+   repository public to enable this feature". GitHub's pricing page lists repository rules and code owners
+   for public repositories only on Free. On such a repository the gate is advisory.
+
+Also observed in the run:
+
+- **A second workflow with a job named `cleanroom-diff` did not satisfy the required check.** In
+  [#9](https://github.com/finalseries/cleanroom-ai/pull/9) the impostor job passed two minutes after the
+  real `cleanroom-diff` failed; GitHub listed both as required and kept the pull request blocked. Not
+  tested: a pull request where the real job never runs. Keep the job names unique and `.github/` owned.
+- **When the author is the only code owner, GitHub did not ask for a code-owner review.** With "Require
+  review from Code Owners" on and zero required approvals, pull requests by the code owner that changed
+  owned files stayed mergeable. Whether a pull request from a non-owner is held was not tested, because no
+  second account existed. See the agent identity section of `docs/INSTALL.md`.
