@@ -6,3 +6,5 @@ pub fn format(n: u64) -> String {
     let mut buf = itoa::Buffer::new();
     buf.format(n).to_owned()
 }
+
+// A clean test change.
