@@ -45,6 +45,10 @@ There is no sync tool. To update, copy the files again and review the diff.
 `deny.toml` and `CODEOWNERS` go to `main` in one commit **before** the ruleset is switched on. The first
 pull request after that exercises them. Until the workflow is on `main`, pull requests run no gate.
 
+That first commit must not contain a `GAP-<nn>` marker outside `specs/` or an open entry in
+`specs/GAPS.md`. The gap gate reads the whole tree of every pull request, not only its diff, so a marker
+already on `main` fails every pull request until a pull request removes it.
+
 ## 3. Repository settings checklist
 
 Ruleset on `main` (Settings, Rules, Rulesets):
@@ -58,6 +62,9 @@ Ruleset on `main` (Settings, Rules, Rulesets):
   selected as the expected source. The job names are unique on purpose: GitHub documents that the same job
   name in several workflows gives ambiguous results.
 - [ ] Block force pushes.
+- [ ] Optional, under the pull request rule: allowed merge methods, squash only. In the 2026-12-03 run a
+  ruleset with only squash allowed refused merge-commit and rebase merges while the repository setting
+  still allowed them.
 
 General settings:
 
@@ -76,6 +83,11 @@ that user, and pull request authors cannot approve their own pull requests. A so
 pushes under the maintainer's account can never satisfy the code-owner rule, and turning the rule off
 removes the only thing that holds changes to the gate itself.
 
+In the 2026-12-03 run, with "Require review from Code Owners" on and zero required approvals, GitHub did
+not ask for a code-owner review on pull requests whose author was the only code owner: they stayed
+mergeable while changing owned files. Do not count on the code-owner rule until a non-owner identity
+opens the pull requests.
+
 ## 5. Private repositories
 
 - `cleanroom-deps` checks out the base branch with `persist-credentials: false`, so no credential is on
@@ -84,8 +96,12 @@ removes the only thing that holds changes to the gate itself.
   default credential because it runs nothing from the pull request.
 - `actions/checkout` v7 refuses to check out fork pull request code under `pull_request_target` unless
   `allow-unsafe-pr-checkout` is set. This workflow never checks out the pull request with that action.
-- Branch protection, rulesets and code-owner enforcement depend on the GitHub plan. Where they are not
-  enforced, the gate is advisory and this project makes no claim. Check your plan before relying on it.
+- Branch protection, rulesets and code-owner enforcement depend on the GitHub plan. On the GitHub Free
+  plan, GitHub refused both a ruleset and branch protection for a private repository ("Upgrade to GitHub
+  Pro or make this repository public to enable this feature", 2026-12-03), and its pricing page lists
+  repository rules and code owners for public repositories only on Free. There the workflow still runs
+  and reports, but nothing stops a merge with failing checks: the gate is advisory and this project makes
+  no claim. The squash-only repository setting still applies on Free.
 
 ## 6. Reading a failure
 
