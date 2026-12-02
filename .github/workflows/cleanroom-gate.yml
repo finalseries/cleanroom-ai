@@ -1,0 +1,60 @@
+# cleanroom-ai: this repository's installed copy of packs/rust/cleanroom-gate.yml.
+# The workflow and the gate scripts always come from the base branch.
+name: cleanroom
+on:
+  pull_request_target:            # workflow and gate scripts come from the base repo, not from the PR
+    branches: [main]              # must be the default branch
+permissions:
+  contents: read                  # no secrets, no caches, no write scopes anywhere in this workflow
+concurrency:
+  group: cleanroom-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  PR: ${{ github.event.pull_request.number }}
+  BASE_REF: ${{ github.event.pull_request.base.ref }}
+  GIT_LFS_SKIP_SMUDGE: "1"
+  CLEANROOM_CARGO_ROOT: packs/rust/fixture  # this repo is not a Rust project; the gate checks the fixture workspace
+
+jobs:
+  cleanroom-diff:                 # reads git objects only; nothing from the PR is checked out or run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+      - name: Fetch PR head as git objects
+        run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+      - name: diff-scan
+        run: .github/cleanroom/diff-scan.sh "origin/${BASE_REF}" refs/remotes/pr/head
+      - name: gap-gate
+        if: ${{ !cancelled() }}
+        run: .github/cleanroom/gap-gate.sh refs/remotes/pr/head
+      - name: lock-delta
+        if: ${{ !cancelled() }}
+        run: .github/cleanroom/lock-delta.sh "origin/${BASE_REF}" refs/remotes/pr/head >> "$GITHUB_STEP_SUMMARY"
+
+  cleanroom-deps:                 # cargo touches the PR tree here, so no credential stays on disk
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+      - name: Fetch PR head with a one-shot credential
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch --no-tags --depth=1 origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+      - name: Materialise the PR tree and neutralise tool configuration
+        run: .github/cleanroom/prepare-tree.sh refs/remotes/pr/head pr
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: pr/${{ env.CLEANROOM_CARGO_ROOT }}/Cargo.toml
+          arguments: --all-features --config deny.toml   # policy from the base branch; --config is a top-level option
+          command: check
+          command-arguments: licenses sources bans

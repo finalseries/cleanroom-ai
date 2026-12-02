@@ -1,0 +1,22 @@
+# cleanroom-ai: this repository's CODEOWNERS.
+# The first block is packs/rust/CODEOWNERS.example with the owner filled in.
+# GitHub reads this file from the base branch of a pull request; the last matching line wins.
+/.github/             @yohaneowo
+.cargo/               @yohaneowo
+Cargo.toml            @yohaneowo
+Cargo.lock            @yohaneowo
+deny.toml             @yohaneowo
+rust-toolchain        @yohaneowo
+rust-toolchain.toml   @yohaneowo
+/specs/               @yohaneowo
+/specs/GAPS.md
+/AGENTS.md            @yohaneowo
+/CLAUDE.md            @yohaneowo
+
+# This repository also owns the sources that adopters copy.
+/gates/                         @yohaneowo
+/contract/                      @yohaneowo
+/packs/rust/cleanroom-gate.yml  @yohaneowo
+/packs/rust/lock-delta.sh       @yohaneowo
+/packs/rust/prepare-tree.sh     @yohaneowo
+/packs/rust/CODEOWNERS.example  @yohaneowo

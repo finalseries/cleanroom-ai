@@ -1,0 +1,17 @@
+# cleanroom-ai gate policy. Read by diff-scan.sh from the base branch.
+# Only a code owner changes this file. One "<key> <value>" per line.
+#
+#   spdx <id>              an SPDX license or exception id allowed in added lines
+#   copyright <holder>     a copyright holder allowed in added lines (exact text)
+#   license-file <path>    a file allowed to contain license text
+#   exempt <path>          a file (or a directory, ending in /) skipped by every diff-scan rule
+#
+# Edit the holder and license lines for your repository before installing.
+
+spdx MIT
+spdx Apache-2.0
+
+copyright The cleanroom-ai contributors
+
+license-file LICENSE-MIT
+license-file LICENSE-APACHE

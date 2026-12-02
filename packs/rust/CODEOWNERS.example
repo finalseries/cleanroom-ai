@@ -1,0 +1,13 @@
+# cleanroom-ai Rust pack v0.1. Install as .github/CODEOWNERS and replace @owner.
+# GitHub reads this file from the base branch of a pull request; the last matching line wins.
+/.github/             @owner
+.cargo/               @owner
+Cargo.toml            @owner
+Cargo.lock            @owner
+deny.toml             @owner
+rust-toolchain        @owner
+rust-toolchain.toml   @owner
+/specs/               @owner
+/specs/GAPS.md
+/AGENTS.md            @owner
+/CLAUDE.md            @owner

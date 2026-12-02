@@ -1,0 +1,4 @@
+# Fixture workspace for the Rust pack's end-to-end tests. Not a real crate.
+[workspace]
+members = ["crates/x"]
+resolver = "2"
