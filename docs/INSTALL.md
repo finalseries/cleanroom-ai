@@ -11,7 +11,8 @@ less than its name suggests.
 - The Cargo workspace root is the repository root. If it is not, set `CLEANROOM_CARGO_ROOT` in the
   workflow to the directory that holds the root `Cargo.toml` (this repository does that for its fixture
   in `packs/rust/fixture/`). Every `Cargo.toml` must then live under that directory.
-- The runner is `ubuntu-latest`. The scripts need bash, git and a POSIX awk.
+- The runner is `ubuntu-latest`. The scripts need bash, git, a POSIX awk, GNU sed and iconv;
+  `workspace-check.sh` also needs cargo and jq. The `ubuntu-latest` image has all of them.
 
 ## 1. Copy five things
 
@@ -21,7 +22,7 @@ From this repository into yours:
 |---|---|
 | the block in `contract/CONTRACT.md` | append to the root `AGENTS.md`. Claude Code users also add a root `CLAUDE.md` containing the line `@AGENTS.md`. |
 | `packs/rust/cleanroom-gate.yml` | `.github/workflows/cleanroom-gate.yml` |
-| `gates/diff-scan.sh`, `gates/gap-gate.sh`, `gates/policy.txt`, `packs/rust/lock-delta.sh`, `packs/rust/prepare-tree.sh` | `.github/cleanroom/` |
+| `gates/fetch-pr.sh`, `gates/diff-scan.sh`, `gates/gap-gate.sh`, `gates/policy.txt`, `packs/rust/lock-delta.sh`, `packs/rust/prepare-tree.sh`, `packs/rust/workspace-check.sh` | `.github/cleanroom/` |
 | `packs/rust/deny.toml` | `deny.toml` at the repository root |
 | `packs/rust/CODEOWNERS.example` | `.github/CODEOWNERS`, with `@owner` replaced by your code owners |
 
@@ -105,10 +106,16 @@ opens the pull requests.
 
 ## 6. Reading a failure
 
+- Both jobs start with `fetch-pr.sh`. It fails when the checked-out commit is not the event's base commit,
+  or when the pull request head is no longer the event's head commit (a newer push has its own run).
 - `cleanroom-diff` prints the merge base, the files the pull request changes, and one `finding:` line per
   problem, with an annotation on the file and line. The rule name is in brackets: `spdx`, `copyright`,
-  `license-text`, `vendored-path`, `cargo-layout`.
-- `gap-gate` prints one `finding:` line per marker or bad entry.
+  `license-text`, `encoding`, `patch`, `vendored-path`, `cargo-layout`. File names and excerpts are printed
+  with control characters and backslashes as `\xNN`. A git error stops the scan with exit status 2.
+- `gap-gate` prints one `finding:` line per marker or bad entry. `specs/GAPS.md` must be a regular UTF-8
+  file in the format of `templates/specs/GAPS.md`; anything else in its entry list fails.
 - `lock-delta` writes a table of `Cargo.lock` changes to the job summary. It never fails the job.
-- `cleanroom-deps` prints what `prepare-tree.sh` removed from the pull request tree, then the cargo-deny
-  report.
+- `cleanroom-deps` prints what `prepare-tree.sh` rejected (symlinks and gitlinks not allowed in
+  `policy.txt`) or removed from the pull request tree, then the result of `workspace-check.sh` (every
+  `Cargo.toml` in the tree must be the root manifest or a workspace member, per `cargo metadata`), then
+  the cargo-deny report.

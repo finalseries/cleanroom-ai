@@ -1,10 +1,13 @@
-# cleanroom-ai gate policy. Read by diff-scan.sh from the base branch.
+# cleanroom-ai gate policy. Read by diff-scan.sh and prepare-tree.sh from the base commit.
 # Only a code owner changes this file. One "<key> <value>" per line.
 #
 #   spdx <id>              an SPDX license or exception id allowed in added lines
 #   copyright <holder>     a copyright holder allowed in added lines (exact text)
 #   license-file <path>    a file allowed to contain license text
-#   exempt <path>          a file (or a directory, ending in /) skipped by every diff-scan rule
+#   exempt <path>          a file (or a directory, ending in /) skipped by every diff-scan rule,
+#                          including the rule that added content must be UTF-8 text
+#   allow-symlink <path>   a symlink prepare-tree.sh accepts; it must resolve inside the tree
+#   allow-gitlink <path>   a gitlink (submodule) prepare-tree.sh accepts
 #
 # Edit the holder and license lines for your repository before installing.
 
