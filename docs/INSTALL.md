@@ -10,9 +10,10 @@ less than its name suggests.
   default branch has another name, change `branches: [main]` in the workflow.
 - The Cargo workspace root is the repository root. If it is not, set `CLEANROOM_CARGO_ROOT` in the
   workflow to the directory that holds the root `Cargo.toml` (this repository does that for its fixture
-  in `packs/rust/fixture/`). Every `Cargo.toml` must then live under that directory.
+  in `packs/rust/fixture/`). Every `Cargo.toml` must then live under that directory and be a member of
+  that workspace.
 - The runner is `ubuntu-latest`. The scripts need bash, git, a POSIX awk, GNU sed and iconv;
-  `workspace-check.sh` also needs cargo and jq. The `ubuntu-latest` image has all of them.
+  `workspace-check.sh` also needs cargo and jq. The `ubuntu-latest` image had all of them on 2026-12-03.
 
 ## 1. Copy five things
 
@@ -26,25 +27,42 @@ From this repository into yours:
 | `packs/rust/deny.toml` | `deny.toml` at the repository root |
 | `packs/rust/CODEOWNERS.example` | `.github/CODEOWNERS`, with `@owner` replaced by your code owners |
 
+The `CLAUDE.md` line: this repository has such a `CLAUDE.md`, and a Claude Code session working in it on
+2026-12-03 received the `AGENTS.md` contract through that line. Other agents and other versions were not
+checked.
+
 Optional: `templates/specs/GAPS.md` as `specs/GAPS.md`, and `templates/pull_request_template.md` as
 `.github/pull_request_template.md`.
 
 Then:
 
+- Keep LF line endings in the scripts. Add this line to `.gitattributes` and commit it with the scripts:
+
+  ```
+  .github/cleanroom/*.sh text eol=lf
+  ```
+
+  Check with `git ls-files --eol .github/cleanroom/`: every script must show `i/lf`. A script stored with
+  CRLF line endings does not run on the Linux runner, and the gate then fails every pull request.
 - Make the scripts executable in git: `git update-index --chmod=+x .github/cleanroom/*.sh` (needed when
   you commit from Windows).
 - Edit `.github/cleanroom/policy.txt`: the copyright holders and SPDX ids your own files use, and your own
-  license files. The file explains its four keys. `exempt` lines are the escape hatch for a file the
-  gate must not scan; each one is a code-owner-reviewed change.
+  license files. The file explains its keys. `exempt` lines are the escape hatch for a file the gate must
+  not scan (for example a binary file, which the diff gate cannot read); `allow-symlink` and
+  `allow-gitlink` lines let the dependency job accept a symlink or submodule. Each one is a
+  code-owner-reviewed change.
 - Edit the license allowlist in `deny.toml` if your project needs a different one.
 
-There is no sync tool. To update, copy the files again and review the diff.
+There is no sync tool. To update, copy the files again and review the diff. To test a copy, run
+`tests/gates.sh <path to your .github/cleanroom>` from a checkout of this repository (bash and git; the
+workspace cases also need cargo and jq).
 
 ## 2. Bootstrap order
 
 `pull_request_target` runs the workflow from the default branch, so the workflow, the scripts,
-`deny.toml` and `CODEOWNERS` go to `main` in one commit **before** the ruleset is switched on. The first
-pull request after that exercises them. Until the workflow is on `main`, pull requests run no gate.
+`.gitattributes`, `deny.toml` and `CODEOWNERS` go to `main` in one commit **before** the ruleset is
+switched on. The first pull request after that exercises them. Until the workflow is on `main`, pull
+requests run no gate.
 
 That first commit must not contain a `GAP-<nn>` marker outside `specs/` or an open entry in
 `specs/GAPS.md`. The gap gate reads the whole tree of every pull request, not only its diff, so a marker
@@ -62,6 +80,10 @@ Ruleset on `main` (Settings, Rules, Rulesets):
 - [ ] Require status checks to pass: `cleanroom-diff` and `cleanroom-deps`, each with **GitHub Actions**
   selected as the expected source. The job names are unique on purpose: GitHub documents that the same job
   name in several workflows gives ambiguous results.
+- [ ] Under the status check rule: require branches to be up to date before merging. Both jobs check the
+  event's base and head commits. With this on, a pull request merges only when its head contains the
+  current `main`, so with squash merging the tree the jobs checked is the tree that lands. Without it, a
+  pull request checked against an older `main` can merge after `main` has moved.
 - [ ] Block force pushes.
 - [ ] Optional, under the pull request rule: allowed merge methods, squash only. In the 2026-12-03 run a
   ruleset with only squash allowed refused merge-commit and rebase merges while the repository setting
@@ -73,6 +95,10 @@ General settings:
   merge commits or rebase merging, content added and later removed inside the pull request would still
   enter history.
 
+The code-owner items only protect anything when the agent pushes as an identity that is not a code owner
+(section 4). **On the cleanroom-ai repository itself they are off** until that identity exists; its
+current settings are listed in [`LIMITS.md`](../LIMITS.md#this-repositorys-settings).
+
 ## 4. Agent identity
 
 The agent pushes as a separate bot account that is a member of the organisation with write access, is not
@@ -80,29 +106,34 @@ a code owner and is not an admin. Its token has Contents and Pull requests write
 Administration.
 
 A fine-grained token made under the maintainer's own account is not a separate identity: GitHub ties it to
-that user, and pull request authors cannot approve their own pull requests. A solo maintainer whose agent
-pushes under the maintainer's account can never satisfy the code-owner rule, and turning the rule off
-removes the only thing that holds changes to the gate itself.
+that user, and a pull request's author cannot approve it. When the agent pushes under the only code
+owner's account, nobody can give that pull request a valid code-owner approval, so the code-owner rule
+cannot hold the agent's changes to the gate.
 
-In the 2026-12-03 run, with "Require review from Code Owners" on and zero required approvals, GitHub did
-not ask for a code-owner review on pull requests whose author was the only code owner: they stayed
-mergeable while changing owned files. Do not count on the code-owner rule until a non-owner identity
-opens the pull requests.
+What was observed: in the 2026-12-03 run, with "Require review from Code Owners" on and **zero**
+required approvals, GitHub did not request a code-owner review on pull requests whose author was the
+only code owner, and they stayed mergeable while changing owned files. That run cannot tell whether the
+cause was the author being the owner or the zero-approval setting. The recommended settings above have
+not yet been tested with a pull request from a non-owner identity. Do not count on the code-owner rule
+until that test has been done.
 
-## 5. Private repositories
+## 5. Credentials and private repositories
 
-- `cleanroom-deps` checks out the base branch with `persist-credentials: false`, so no credential is on
-  disk while cargo reads the pull request tree. A plain `git fetch` then has no credential on a private
-  repository, so the job passes the job token to that one fetch command only. `cleanroom-diff` keeps the
-  default credential because it runs nothing from the pull request.
-- `actions/checkout` v7 refuses to check out fork pull request code under `pull_request_target` unless
-  `allow-unsafe-pr-checkout` is set. This workflow never checks out the pull request with that action.
+- The workflow grants `contents: read` and passes no secret other than the job token.
+- `cleanroom-diff` checks out the base commit with the default `actions/checkout` credential and runs
+  nothing from the pull request.
+- `cleanroom-deps` checks out the base commit with `persist-credentials: false`, so the checkout leaves no
+  credential in the git configuration. The job token is given, through git's environment configuration,
+  to the one command that fetches the pull request head. Whether the runner holds any other credential on
+  disk was not checked.
+- Neither job checks out the pull request with `actions/checkout`: both check out the base commit and
+  fetch the pull request head as git objects.
 - Branch protection, rulesets and code-owner enforcement depend on the GitHub plan. On the GitHub Free
   plan, GitHub refused both a ruleset and branch protection for a private repository ("Upgrade to GitHub
   Pro or make this repository public to enable this feature", 2026-12-03), and its pricing page lists
   repository rules and code owners for public repositories only on Free. There the workflow still runs
   and reports, but nothing stops a merge with failing checks: the gate is advisory and this project makes
-  no claim. The squash-only repository setting still applies on Free.
+  no claim.
 
 ## 6. Reading a failure
 
@@ -114,7 +145,8 @@ opens the pull requests.
   with control characters and backslashes as `\xNN`. A git error stops the scan with exit status 2.
 - `gap-gate` prints one `finding:` line per marker or bad entry. `specs/GAPS.md` must be a regular UTF-8
   file in the format of `templates/specs/GAPS.md`; anything else in its entry list fails.
-- `lock-delta` writes a table of `Cargo.lock` changes to the job summary. It never fails the job.
+- `lock-delta` writes a table of `Cargo.lock` changes to the job summary. It reports and does not judge
+  the changes, but a git or script error (for example, no merge base) fails the job.
 - `cleanroom-deps` prints what `prepare-tree.sh` rejected (symlinks and gitlinks not allowed in
   `policy.txt`) or removed from the pull request tree, then the result of `workspace-check.sh` (every
   `Cargo.toml` in the tree must be the root manifest or a workspace member, per `cargo metadata`), then

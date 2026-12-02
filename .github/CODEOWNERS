@@ -12,6 +12,7 @@ rust-toolchain.toml   @yohaneowo
 /specs/GAPS.md
 /AGENTS.md            @yohaneowo
 /CLAUDE.md            @yohaneowo
+/.gitattributes       @yohaneowo
 
 # This repository also owns the sources that adopters copy.
 /gates/                         @yohaneowo

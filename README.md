@@ -6,8 +6,9 @@ and protected CI gates. Engineering workflow. **Not legal advice.**
 
 ## What this does not do
 - It does not create a legal clean room. One developer on two machines is still one person who has seen both sides.
-- It does not know what a model saw at runtime unless you use an Isolation Recipe. Without one, it vouches only
-  for PR-level gates: dependency licenses and scanned diffs.
+- It does not know what a model saw at runtime. The Isolation Recipes limit which sources a model can reach;
+  no tool here records what a session read. Without a recipe, it vouches only for PR-level gates:
+  dependency licenses and scanned diffs.
 - It cannot stop a model from reproducing code memorised in training, or a human from typing an algorithm
   into the prompt. No prompt or hook removes either risk.
 - The rules file for agents is a working agreement. It enforces nothing.
@@ -25,9 +26,13 @@ An adopting Rust repository ends up with five things. No sync tool, no hashes:
 5. `.github/CODEOWNERS` from [`packs/rust/CODEOWNERS.example`](packs/rust/CODEOWNERS.example),
    plus the repository settings in [`docs/INSTALL.md`](docs/INSTALL.md).
 
-The gate runs on `pull_request_target`, so the workflow and scripts always come from the base branch,
-never from the pull request. It reports two required checks, `cleanroom-diff` and `cleanroom-deps`.
+The gate runs on `pull_request_target`, so the workflow comes from the default branch. Both jobs check out
+the event's base commit and check the event's head commit, so the scripts and policy never come from the
+pull request. It reports two required checks, `cleanroom-diff` and `cleanroom-deps`.
 [`docs/INSTALL.md`](docs/INSTALL.md) has the steps and the settings checklist.
+
+On this repository, required code-owner review is currently off, so a change to the gate itself can merge
+once both checks pass. [`LIMITS.md`](LIMITS.md#this-repositorys-settings) has the current settings.
 
 | Read | For |
 |---|---|

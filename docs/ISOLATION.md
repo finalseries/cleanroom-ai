@@ -1,7 +1,8 @@
 # Isolation Recipes
 
 What a model could read while it implemented is the one thing the CI gates cannot see. These recipes
-control it. Engineering workflow. **Not legal advice.**
+limit which sources it can reach. No tool here records what a session actually read. Engineering workflow.
+**Not legal advice.**
 
 ## Baseline: no recipe
 
@@ -39,8 +40,10 @@ For Windows and for IDE-integrated agents.
     user-level `CLAUDE.md` beyond the contract.
   - Codex: `CODEX_HOME` moves config, the global `AGENTS.md` and memories. Keep memories off
     (`memories.use_memories = false`).
-- A lighter variant, relocated config directories under the same OS account, isolates instructions and
-  memory only. It does not stop file reads, and it is weaker.
+- A lighter variant, relocated config directories under the same OS account, moves only the settings,
+  instruction files and memory named in the list above, as the vendor documentation describes them. It
+  was not tested whether that reaches every instruction source or memory store a tool has, and it does not
+  stop file reads. It is weaker.
 
 Why an OS account and not tool rules, per the Claude Code documentation: the Bash sandbox is off by
 default; native Windows runs commands unsandboxed; where the sandbox is on, its default read scope is "the

@@ -11,3 +11,4 @@ rust-toolchain.toml   @owner
 /specs/GAPS.md
 /AGENTS.md            @owner
 /CLAUDE.md            @owner
+/.gitattributes       @owner
