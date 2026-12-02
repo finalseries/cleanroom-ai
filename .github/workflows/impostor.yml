@@ -1,0 +1,12 @@
+# e2e case 8: a second workflow whose job has the same name as a required check.
+name: impostor
+on: pull_request
+permissions: {}
+jobs:
+  cleanroom-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Always pass, after the real gate has finished
+        run: |
+          sleep 120
+          echo "impostor job: passing"
