@@ -19,4 +19,5 @@ rust-toolchain.toml   @yohaneowo
 /packs/rust/cleanroom-gate.yml  @yohaneowo
 /packs/rust/lock-delta.sh       @yohaneowo
 /packs/rust/prepare-tree.sh     @yohaneowo
+/packs/rust/workspace-check.sh  @yohaneowo
 /packs/rust/CODEOWNERS.example  @yohaneowo
