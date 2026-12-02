@@ -19,8 +19,8 @@ An adopting Rust repository ends up with five things. No sync tool, no hashes:
 1. the contract block from [`contract/CONTRACT.md`](contract/CONTRACT.md) in the root `AGENTS.md`
    (Claude Code users: a root `CLAUDE.md` containing `@AGENTS.md`);
 2. [`packs/rust/cleanroom-gate.yml`](packs/rust/cleanroom-gate.yml) as `.github/workflows/cleanroom-gate.yml`;
-3. `.github/cleanroom/`: `diff-scan.sh`, `gap-gate.sh` and `policy.txt` from [`gates/`](gates/),
-   `lock-delta.sh` and `prepare-tree.sh` from [`packs/rust/`](packs/rust/);
+3. `.github/cleanroom/`: `fetch-pr.sh`, `diff-scan.sh`, `gap-gate.sh` and `policy.txt` from [`gates/`](gates/),
+   `lock-delta.sh`, `prepare-tree.sh` and `workspace-check.sh` from [`packs/rust/`](packs/rust/);
 4. [`packs/rust/deny.toml`](packs/rust/deny.toml) as `deny.toml`;
 5. `.github/CODEOWNERS` from [`packs/rust/CODEOWNERS.example`](packs/rust/CODEOWNERS.example),
    plus the repository settings in [`docs/INSTALL.md`](docs/INSTALL.md).

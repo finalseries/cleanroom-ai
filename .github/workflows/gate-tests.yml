@@ -1,0 +1,28 @@
+# Runs tests/gates.sh, the tests for the gate scripts, on the pull request's own copy of
+# the scripts. Not a required check. No secrets, read-only token.
+name: gate-tests
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: gate-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  gate-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tool versions
+        run: |
+          bash --version | head -n 1
+          git --version
+          awk -W version 2>/dev/null | head -n 1 || awk --version | head -n 1
+          cargo --version
+          jq --version
+      - name: Gate tests
+        run: tests/gates.sh
