@@ -1,0 +1,2 @@
+[build]
+rustc = "/github/workspace/pr/packs/rust/fixture/fake-rustc.sh"
