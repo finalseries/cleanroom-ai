@@ -29,6 +29,13 @@ or the gate scripts. It runs the base branch's copies and ignores the pull reque
 held by code-owner review. Without required code-owner review, such a change can merge with green checks and
 take effect on the next pull request.
 
+## What the pinned actions fetch
+
+Both actions are pinned by full commit SHA. `cargo-deny-action` is a Docker action: at the pinned commit its
+Dockerfile starts from a `rust` image pinned by digest, and on every run downloads the cargo-deny release
+archive for a fixed version with `curl`, without checking a hash. Pinning the action's commit fixes that
+Dockerfile, not the bytes of the downloaded archive.
+
 ## Verification status
 
 The design behind v0.1 left six questions open until an end-to-end run against real pull requests. The run
@@ -61,7 +68,10 @@ separate private repository with the pack installed at its root.
 6. **Plan limits: on the GitHub Free plan, a private repository gets no ruleset and no branch protection.**
    Creating either for the private test repository failed with "Upgrade to GitHub Pro or make this
    repository public to enable this feature". GitHub's pricing page lists repository rules and code owners
-   for public repositories only on Free. On such a repository the gate is advisory.
+   for public repositories only on Free. On such a repository the gate is advisory. A ruleset can restrict
+   merge methods: with only squash allowed in the ruleset, GitHub refused merge-commit and rebase merges
+   of [#12](https://github.com/finalseries/cleanroom-ai/pull/12) while the repository setting still allowed
+   them.
 
 Also observed in the run:
 
