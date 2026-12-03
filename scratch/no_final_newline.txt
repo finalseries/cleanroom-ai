@@ -1,0 +1,2 @@
+A note whose last line
+has no newline at the end.
