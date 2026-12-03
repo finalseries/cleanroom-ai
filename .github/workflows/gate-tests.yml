@@ -26,3 +26,9 @@ jobs:
           jq --version
       - name: Gate tests
         run: tests/gates.sh
+      - name: Gate tests against the scripts before the round-3 fixes (evidence only)
+        run: |
+          git fetch -q --depth=1 origin 3a961fa34d45ce5e9dff39579652becbd3d40533
+          mkdir -p "$RUNNER_TEMP/old"
+          git archive 3a961fa34d45ce5e9dff39579652becbd3d40533 .github/cleanroom | tar -x -C "$RUNNER_TEMP/old"
+          tests/gates.sh "$RUNNER_TEMP/old/.github/cleanroom" || echo "old scripts failed the cases above"
