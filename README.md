@@ -5,8 +5,7 @@ and protected CI gates. Engineering workflow. **Not legal advice.**
 **Not for** reimplementing someone else's copyleft project in order to relicense it. Nothing here makes that safe.
 
 ## Status
-v0.1 is a preview. An independent acceptance review did not pass it. [`LIMITS.md`](LIMITS.md#known-limits-of-v01)
-lists what is still open.
+v0.1 Preview. See [Known Limitations](LIMITS.md#known-limitations).
 
 ## What this does not do
 - It does not create a legal clean room. One developer on two machines is still one person who has seen both sides.

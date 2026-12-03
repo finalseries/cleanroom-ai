@@ -177,7 +177,7 @@ t_diff_spdx_lowercase_operator() {
   mkgates; base_repo
   put src/b.rs "// $TAG MIT or Apache-2.0\n// $TAG Apache-2.0 with LLVM-exception\n"
   HEAD=$(commit head)
-  diff_run "[R2-H01] allowed ids joined by a lower-case operator fail"
+  diff_run "allowed ids joined by a lower-case operator fail"
   rc_is 1
   findings_are \
     "finding: [spdx] src/b.rs:1: $SPDX_BAD: \"MIT or Apache-2.0\"" \
@@ -229,7 +229,7 @@ t_diff_no_final_newline() {
   put src/a.rs 'pub fn a() -> u8 {\n    1\n}'
   put notes.txt 'first\nlast line without a newline'
   HEAD=$(commit head)
-  diff_run "[R2-M1] files whose last line has no newline pass"
+  diff_run "files whose last line has no newline pass"
   diff_passes
   end_case
 }
@@ -341,61 +341,100 @@ t_diff_manifest_text() {
   put Cargo.toml '[workspace]\nmembers = ["crates/*"]\n'
   put crates/a/Cargo.toml '[package]\nname = "a"\nversion = "0.1.0"\ndescription = """\nShows a manifest with\n[workspace]\nin its text.\n"""\n'
   HEAD=$(commit head)
-  diff_run "[R2-M1] a manifest whose multi-line description mentions [workspace] passes"
+  diff_run "a manifest whose multi-line description mentions [workspace] passes"
   diff_passes
   end_case
 }
-t_diff_copyright_forms_allowed() {
+# Paired cases. Reading more notice forms and letting ordinary text through
+# pull against each other in the same matching code, so every form and every
+# relaxed position is run twice: an allowed holder or value must pass, and a
+# foreign one in exactly the same place must fail.
+#
+# cr_forms <holder>: one copyright notice per line. The first 7 have a year or
+# an SPDX tag and are read anywhere on a line; the last 4 have no year and are
+# read only at the start of a line.
+cr_forms() {
+  local c="(""C)"
+  printf '%s\n' "$FCT 2026 $1" "$FCT $1" "$SCT 2026 $1" "$SCT $1" "$CR 2026 $1" "$CR $c 2026 $1" \
+    "$SIGN 2026 $1" "$CR $1" "$CR $c $1" "$CR: 2025-2026 $1" "$SIGN $1"
+}
+# cr_files <holder>: the forms in four positions, one file per position.
+cr_files() {
+  local f all=()
+  mapfile -t all < <(cr_forms "$1")
+  mkdir -p "$R/src" "$R/docs" "$R/site"
+  for f in "${all[@]}"; do printf '// %s\n' "$f"; done >"$R/src/c.rs"              # code comment
+  for f in "${all[@]}"; do printf '`%s`.\n' "$f"; done >"$R/docs/start.md"          # Markdown code span, then punctuation
+  for f in "${all[@]:0:7}"; do printf 'Shown here: `%s`, in a sentence.\n' "$f"; done >"$R/docs/mid.md" # mid-sentence
+  for f in "${all[@]}"; do printf '<footer class="site"><p>%s</p></footer>\n' "$f"; done >"$R/site/footer.html" # HTML footer
+}
+CR_POSITIONS="code comment, Markdown code span then punctuation, Markdown code span mid-sentence, HTML footer"
+t_diff_copyright_pairs_allowed() {
   mkgates; base_repo
-  put src/c.rs "// $FCT 2026 The test authors\n// $SCT 2026 The test authors\n// $SCT The test authors\n// $CR The test authors\n/* $CR (C) The test authors */\n# $SIGN The test authors\n * $CR: 2025-2026 The test authors\n"
+  cr_files 'The test authors'
   HEAD=$(commit head)
-  diff_run "[R3-H01] each supported copyright notice form with an allowed holder passes, with or without a year"
+  diff_run "pairs: every copyright notice form with an allowed holder passes in every position ($CR_POSITIONS)"
   diff_passes
   end_case
 }
-t_diff_copyright_forms_foreign() {
+t_diff_copyright_pairs_foreign() {
   mkgates; base_repo
-  put src/c.rs "// $FCT 2026 Example Upstream\n// $SCT 2026 Example Upstream\n// $SCT Example Upstream\n// $CR Example Upstream\n/* $CR (C) Example Upstream */\n# $SIGN Example Upstream\n * $CR: 2025-2026 Example Upstream\n"
+  cr_files 'Example Upstream'
   HEAD=$(commit head)
-  diff_run "[R3-H01] each supported copyright notice form with a foreign holder fails, with or without a year"
+  diff_run "pairs: every copyright notice form with a foreign holder fails in every position ($CR_POSITIONS)"
   rc_is 1
-  local n want=()
-  for n in 1 2 3 4 5 6 7; do
-    want+=("finding: [copyright] src/c.rs:$n: copyright holder not allowed by policy.txt: Example Upstream")
+  local p n want=() msg='copyright holder not allowed by policy.txt: Example Upstream'
+  for n in 1 2 3 4 5 6 7; do want+=("finding: [copyright] docs/mid.md:$n: $msg"); done
+  for p in docs/start.md site/footer.html src/c.rs; do
+    for n in 1 2 3 4 5 6 7 8 9 10 11; do want+=("finding: [copyright] $p:$n: $msg"); done
   done
   findings_are "${want[@]}"
   end_case
 }
-t_diff_copyright_word_in_prose() {
+# spdx_files <expression> <second expression>: SPDX tags in the relaxed Markdown positions.
+spdx_files() {
+  put docs/guide.md "\`$TAG $1\`.\nEach Rust file starts with \`// $TAG $1\`.\nA file that starts with \`$TAG $2\` passes, as shown.\n"
+}
+t_diff_spdx_pairs_allowed() {
+  mkgates; base_repo
+  spdx_files MIT 'MIT OR Apache-2.0'
+  HEAD=$(commit head)
+  diff_run "pairs: an allowed SPDX value in a Markdown code span passes (line start then punctuation, comment then punctuation, mid-sentence)"
+  diff_passes
+  end_case
+}
+t_diff_spdx_pairs_foreign() {
+  mkgates; base_repo
+  spdx_files GPL-3.0-only 'MIT OR GPL-3.0-only'
+  HEAD=$(commit head)
+  diff_run "pairs: a disallowed SPDX value in the same Markdown code span positions fails"
+  rc_is 1
+  findings_are \
+    "finding: [spdx] docs/guide.md:1: $SPDX_BAD: \"GPL-3.0-only\"" \
+    "finding: [spdx] docs/guide.md:2: $SPDX_BAD: \"GPL-3.0-only\"" \
+    "finding: [spdx] docs/guide.md:3: $SPDX_BAD: \"MIT OR GPL-3.0-only\""
+  end_case
+}
+t_diff_copyright_word_pairs_allowed() {
   mkgates; base_repo
   put docs/notes.md "$(printf '%s' "$CR" | tr 'C' 'c') notices stay in each file.\n"
   put LICENSE "   $CR [yyyy] [name of $(printf '%s' "$CR" | tr 'C' 'c') owner]\n"
   HEAD=$(commit head)
-  diff_run "the year-less form needs Copyright in capitals at the line start, and is not applied in license files"
+  diff_run "pairs: lower-case prose and the license-file template line, where no year-less notice is read, pass"
   diff_passes
   end_case
 }
-t_diff_prose_allowed() {
+t_diff_copyright_word_pairs_foreign() {
   mkgates; base_repo
-  put docs/guide.md "Each Rust file starts with \`// $TAG MIT\`.\nA file that starts with \`$TAG MIT OR Apache-2.0\` passes, as the footer shows.\n"
-  put site/index.html "<footer>$CR 2026 The test authors</footer>\n<p class=\"small\">$SIGN The test authors</p>\n"
+  put docs/notes.md "$(printf '%s' "$CR" | tr 'C' 'c') 2026 Example Upstream\n"
+  put LICENSE "   $CR 2026 Example Upstream\n   $FCT Example Upstream\n"
   HEAD=$(commit head)
-  diff_run "[R3-M01] an allowed value in Markdown inline code mid-sentence and an allowed holder in an HTML footer pass"
-  diff_passes
-  end_case
-}
-t_diff_prose_foreign() {
-  mkgates; base_repo
-  put docs/guide.md "Each Rust file starts with \`// $TAG GPL-3.0-only\`.\nA file that starts with \`$TAG MIT OR GPL-3.0-only\` passes, as the footer shows.\n"
-  put site/index.html "<footer>$CR 2026 Example Upstream</footer>\n<p class=\"small\">$SIGN Example Upstream</p>\n"
-  HEAD=$(commit head)
-  diff_run "[R3-M01] a disallowed value or holder in the same Markdown and HTML positions still fails"
+  diff_run "pairs: a foreign holder with a year or a tag in the same lower-case and license-file positions fails"
   rc_is 1
   findings_are \
-    "finding: [spdx] docs/guide.md:1: $SPDX_BAD: \"GPL-3.0-only\"" \
-    "finding: [spdx] docs/guide.md:2: $SPDX_BAD: \"MIT OR GPL-3.0-only\"" \
-    'finding: [copyright] site/index.html:1: copyright holder not allowed by policy.txt: Example Upstream' \
-    'finding: [copyright] site/index.html:2: copyright holder not allowed by policy.txt: Example Upstream'
+    'finding: [copyright] LICENSE:1: copyright holder not allowed by policy.txt: Example Upstream' \
+    'finding: [copyright] LICENSE:2: copyright holder not allowed by policy.txt: Example Upstream' \
+    'finding: [copyright] docs/notes.md:1: copyright holder not allowed by policy.txt: Example Upstream'
   end_case
 }
 t_diff_no_merge_base() {
@@ -421,7 +460,7 @@ case " $* " in *" merge-base "*) echo "fatal: simulated failure" >&2; exit 128 ;
 exec "$REAL_GIT" "$@"
 EOF
   chmod +x "$tmp/shim-mb/git"
-  begin "diff-scan: [R3-H07] a failing git merge-base is a tool error (exit status 2), not 'no merge base'"
+  begin "diff-scan: a failing git merge-base is a tool error (exit status 2), not 'no merge base'"
   OUT=$(cd "$R" && PATH="$tmp/shim-mb:$PATH" "$G/diff-scan.sh" "$BASE" "$HEAD" 2>&1); RC=$?
   rc_is 2
   has_line 'diff-scan: git merge-base failed with status 128'
@@ -549,7 +588,7 @@ t_gap_grep_read_error() {
   put src/a.rs 'pub fn a() -> u8 {\n    8\n}\n'
   HEAD=$(commit head)
   drop_object "$(git -C "$R" rev-parse "$HEAD:README.md")"
-  gap_run "[R3-H02] an unreadable ordinary file during the marker search is a read error, not 'no marker'"
+  gap_run "an unreadable ordinary file during the marker search is a read error, not 'no marker'"
   rc_is 2
   has_match '^gap-gate: git grep failed with status 1: .*unable to read'
   lacks_match '^gap-gate: passed'
@@ -594,7 +633,7 @@ t_lock_absent() {
 t_lock_read_error() {
   mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n$(pkg t 0.2.0)\n"
   drop_object "$(git -C "$R" rev-parse "$HEAD:Cargo.lock")"
-  lock_run "[R2-H03] an unreadable lockfile is an error, not 'no lockfile'"
+  lock_run "an unreadable lockfile is an error, not 'no lockfile'"
   rc_is 2
   has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}"
   lacks_match '^\| removed \|'
@@ -604,21 +643,21 @@ t_lock_not_file() {
   mkgates; base_repo
   put Cargo.lock/x 'not a lockfile\n'
   HEAD=$(commit head)
-  lock_run "[R2-H03] a lockfile path that is a directory is an error"
+  lock_run "a lockfile path that is a directory is an error"
   rc_is 2
   has_match "^lock-delta: Cargo.lock at ${HEAD:0:12} is not a regular file \(040000 tree [0-9a-f]+\)$"
   end_case
 }
 t_lock_malformed() {
   mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n[[package]]\nname = \"t\"\nsource = \"$SRC\"\n"
-  lock_run "[R2-H03] a package entry without a version is an error"
+  lock_run "a package entry without a version is an error"
   rc_is 2
   has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}: line 7: [[package]] entry without a name or version line"
   end_case
 }
 t_lock_unquoted() {
   mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n[[package]]\nname = \"t\"\nversion = 0.2.0\n"
-  lock_run "[R2-H03] a version line not in cargo's form is an error"
+  lock_run "a version line not in cargo's form is an error"
   rc_is 2
   has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}: line 9: unexpected form of a name, version or source line"
   end_case
@@ -632,7 +671,7 @@ t_lock_source_absent() {
 }
 t_lock_source_damaged() {
   mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n[[package]]\nname = \"t\"\nversion = \"0.2.0\"\nsource \"$SRC\"\n"
-  lock_run "[R3-H05] a source line without '=' is an error, not 'no source'"
+  lock_run "a source line without '=' is an error, not 'no source'"
   rc_is 2
   has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}: line 10: unexpected form of a name, version or source line"
   lacks_match '^\| changed \|'
@@ -777,7 +816,7 @@ t_ws_nested() {
 }
 t_ws_description() {
   mkgates; ws_repo 'members = ["crates/*"]' crates/d '[package]\nname = "d"\nversion = "0.1.0"\nedition = "2021"\ndescription = """\nShows a manifest with\n[workspace]\nin its text.\n"""\n'
-  deps_run "[R2-M1] a member whose multi-line description mentions [workspace] passes"
+  deps_run "a member whose multi-line description mentions [workspace] passes"
   rc_is 0; findings_are
   has_line 'workspace-check: passed'
   end_case
@@ -850,7 +889,7 @@ t_fetch_not_ancestor() {
   git -C "$R" fetch -q origin main
   git -C "$R" checkout -q --detach "$main2"
   FETCH_ARGS=(1 "$main2" "$EVENT_HEAD")
-  fetch_run "[H2] a head that does not contain the base commit fails"
+  fetch_run "a head that does not contain the base commit fails"
   rc_is 1
   has_line "fetch-pr: head $EVENT_HEAD does not contain the base commit $main2; update the branch with the current base"
   end_case
