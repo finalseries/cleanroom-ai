@@ -17,12 +17,92 @@ nothing about what it learned before.
 |---|---|---|
 | Working agreement (the contract block in `AGENTS.md`) | Nothing. It tells the agent what is expected. | Any behaviour of any agent. |
 | Event binding (`fetch-pr.sh`) | Both jobs ran the scripts and policy of the commit the workflow itself came from (`github.workflow_sha`) against exactly the event's head commit, and `cleanroom-diff` passed only if that head contains that commit. | That the workflow commit is still the current `main` at merge time; that comes from the "up to date" rule below. |
-| Diff gate (`diff-scan.sh`) | In every file the pull request adds or changes, read whole at the head: each SPDX license tag's value is exactly one of the expressions `policy.txt` lists (after removing blanks and at most one `*/`, `-->` or backtick at the end; nothing is parsed); no copyright holder outside `policy.txt`; none of the license-text phrases it looks for outside the license files `policy.txt` names; the file is UTF-8 text. No new file under `vendor/`, `third_party/` and similar directories. No `Cargo.lock` outside the cargo root, and no `Cargo.toml` outside it or that is not a regular file (by path and mode only). A git error fails the job. | Code copied without such marks. License text that is paraphrased, reformatted or wrapped differently from the phrases it looks for. Files the pull request does not change. Anything in a file `policy.txt` exempts. |
-| Gap gate (`gap-gate.sh`) | The pull request's tree holds no `GAP-<nn>` marker outside `specs/`. `specs/GAPS.md`, when present, is a regular UTF-8 file in the template's format with no open entry, and each resolved entry names a requirement id that occurs in `specs/`. | That the answer in `specs/` is right. The reviewer reads the `GAPS.md` diff. |
-| Dependency gate (`cleanroom-deps`) | The pull request's tree has no symlink or gitlink that `policy.txt` does not allow. With its `.cargo/`, `rust-toolchain*` and `deny.toml` removed, `cargo metadata` (the same pinned toolchain as cargo-deny) shows every `Cargo.toml` in it is the root manifest or a member of the checked workspace, and that workspace's dependency graph, resolved with the base commit's `deny.toml`, passes cargo-deny's `licenses`, `sources` and `bans` checks. | Security advisories (left out of the required gate). Whether a crate's declared license is accurate. What cargo reads from the network or from the base checkout while it resolves; `workspace-check.sh` reads workspace members only (`--no-deps`), so a path dependency or `[patch]` override that points outside the pull request tree is seen only by cargo-deny, which reads the whole job directory. |
-| Lock delta (`lock-delta.sh`) | Nothing; it reports, for the reviewer, the crates whose name, version or source changed in `Cargo.lock`. A lockfile it cannot read (git error, not a regular file, not UTF-8, a `[[package]]` entry without `name` or `version`, or such a line not in cargo's `key = "value"` form) fails the job; no lockfile counts as no crates. | That every lockfile change is listed: checksums, dependency lists and everything outside those three lines are not compared or validated as TOML. |
-| Code-owner review and the ruleset | Only when the ruleset requires code-owner review and the agent pushes as an identity that is not a code owner: a human code owner approved changes to the gate, its policy, `specs/`, manifests and tool configuration. With "up to date" required: nothing reached `main` without both checks passing on a head that contained the current `main`. | Anything about code-owner approval while that review is off, as it is on this repository now (see below). Anything, if the repository's plan does not enforce rulesets. See `docs/INSTALL.md`. |
+| Diff gate (`diff-scan.sh`) | In every file the pull request adds or changes, read whole at the head: each SPDX license tag's value is exactly one of the expressions `policy.txt` lists (after removing blanks and at most one `*/`, `-->` or backtick at the end, or, inside a Markdown inline code span, up to the closing backtick; nothing is parsed); in each copyright notice of the forms listed under [Copyright notices the diff gate reads](#which-copyright-notices-the-diff-gate-reads), a holder `policy.txt` allows; none of the license-text phrases it looks for outside the license files `policy.txt` names; the file is UTF-8 text. No new file under `vendor/`, `third_party/` and similar directories. No `Cargo.lock` outside the cargo root, and no `Cargo.toml` outside it or that is not a regular file (by path and mode only). A git error fails the job. | Code copied without such marks. Copyright notices in other forms. License text that is paraphrased, reformatted or wrapped differently from the phrases it looks for. Files the pull request does not change. Anything in a file `policy.txt` exempts. |
+| Gap gate (`gap-gate.sh`) | The pull request's tree holds no `GAP-<nn>` marker outside `specs/`, searched as bytes (text in another encoding is not decoded). `specs/GAPS.md`, when present, is a regular UTF-8 file in the template's format with no open entry, and each resolved entry names a requirement id that occurs in `specs/`. A git read error, including one during the marker search, fails the job. | That the answer in `specs/` is right. The reviewer reads the `GAPS.md` diff. |
+| Dependency gate (`cleanroom-deps`) | The pull request's tree has no symlink or gitlink that `policy.txt` does not allow. With its `.cargo/`, `rust-toolchain*` and `deny.toml` removed, `cargo metadata` (the same pinned toolchain as cargo-deny) shows every `Cargo.toml` in it is the root manifest or a member of the checked workspace, and no member or direct `path` dependency of a member lies outside the tree; that workspace's dependency graph, resolved with the base commit's `deny.toml`, passes cargo-deny's `licenses`, `sources` and `bans` checks. | Security advisories (left out of the required gate). Whether a crate's declared license is accurate. What cargo reads from the network or from the base checkout while it resolves: `workspace-check.sh` does not resolve the full graph (`--no-deps`) and does not read `[patch]` overrides, and cargo-deny, which does, runs in a container that also sees the base checkout in the job directory. |
+| Lock delta (`lock-delta.sh`) | Nothing; it reports, for the reviewer, the crates whose name, version or source changed in `Cargo.lock`. A lockfile it cannot read (git error, not a regular file, not UTF-8, a `[[package]]` entry without `name` or `version`, or a line whose first word is `name`, `version` or `source` that is not in cargo's `key = "value"` form) fails the job; no lockfile counts as no crates. | That every lockfile change is listed: checksums, dependency lists and everything outside those three lines are not compared or validated as TOML. |
+| Code-owner review and the ruleset | Only when the ruleset requires code-owner review and the agent pushes as an identity that is not a code owner: a human code owner approved changes to the gate, its policy, `specs/`, manifests and tool configuration. With "up to date" required: nothing reached `main` without both checks passing on a head that contained the current `main`, as far as GitHub counts only the real jobs for the two required checks (one case is not tested; see [Known limits](#known-limits-of-v01)). | Anything about code-owner approval while that review is off, as it is on this repository now (see below). Anything, if the repository's plan does not enforce rulesets. See `docs/INSTALL.md`. |
 | Isolation Recipes (`docs/ISOLATION.md`) | Which sources the implementing model could reach during a session, as far as the recipe was followed. | What the model actually read; no tool here records it. The model's training data. A recipe nobody followed. |
+
+## Which copyright notices the diff gate reads
+
+The diff gate reads a line as a copyright notice in exactly these three cases, and nothing else:
+
+1. `SPDX-FileCopyrightText` or `SPDX-SnippetCopyrightText`, then optional blanks and a colon, anywhere on
+   the line, in any letter case.
+2. At the start of the line, after blanks, comment markers (any run of `/ * # ; % !`, two or more `-`,
+   `<!--`, `{#`, `{-`, `(*`) and HTML start tags such as `<footer>`: the word `Copyright` or `COPYRIGHT`
+   (an `s` may follow) and then a blank, a colon, `(c)`, `©` or a digit; or the sign `©`. Not applied in
+   the license files `policy.txt` names, whose text uses the word in sentences.
+3. Anywhere on the line, in any letter case: `copyright` followed by `(c)`, `©` or a digit; `©` followed by
+   a digit; `(c)` followed by a four-digit year.
+
+No year is needed in cases 1 and 2. The holder is the rest of the line without the marker, `(c)`, `©`,
+four-digit years and the separators `- , : ;` at its front, and without comment closers, backticks, HTML
+end tags such as `</footer>`, "All rights reserved" and a final `.`, `,` or `;` at its end. It must equal a
+`copyright` line of `policy.txt` exactly (a run of blanks counts as one blank).
+
+Not read as a notice: any other form, for example a notice that begins mid-line without a year
+(`see Copyright Example Corp`), `(C) Example Corp` without a year, a line that starts with `copyright` in
+lower case and has no year, or the second line of a notice wrapped over two lines. REUSE's structured
+files are not understood: `REUSE.toml`, whose `key = "value"` fields match none of the forms, `.license`
+companion files and DEP-5 files (`.reuse/dep5`) are scanned as ordinary text when a pull request changes
+them, and nothing ties them to the files they describe. A project that records copyright and licensing
+only in such files gets no holder or license check from this gate.
+
+Ordinary text that still fails: a line that starts with `Copyright` and a word, such as the heading
+`## Copyright and license` or the sentence `Copyright law differs by country.`, is read as a notice with
+that word as the holder. An SPDX tag shown inside an HTML element or a double-backtick code span keeps the end tag or the
+backticks in its value and fails. The way out for such a file is an
+`exempt <path>` line in `policy.txt`, which a code owner adds; the gate then skips that file entirely.
+
+Inside a Markdown inline code span (an odd number of backticks before the tag on its line), an SPDX value
+ends at the closing backtick and the rest of the line is not read. A source line that shows an allowed
+tag in backticks and names another license after the closing backtick therefore passes.
+
+## Known limits of v0.1
+
+v0.1 is a preview. An independent acceptance review did not pass it. These limits are known and not fixed:
+
+- **Code-owner approval is off on this repository.** Until a separate account that is not a code owner
+  pushes the agent's work, a pull request that changes the gate, its policy or tool configuration merges
+  once both checks pass, with no owner approval. An adopter has to set up that identity
+  (`docs/INSTALL.md`, sections 3 and 4) and test that it is held, because that test has not been done here.
+- **Only the copyright notice forms above are read.** A notice in any other form, or recorded only in
+  `REUSE.toml`, `.license` or DEP-5 files, is not checked against `policy.txt`.
+- **Some ordinary documents fail the diff gate.** Headings or sentences that start with `Copyright` and an
+  SPDX tag inside HTML or a double-backtick span fail (see above); a code owner exempts such a file.
+- **The UTF-8 check does not enforce the Unicode upper limit.** `diff-scan.sh`, `gap-gate.sh` and
+  `lock-delta.sh` accept byte sequences for code points above U+10FFFF as UTF-8 (as glibc's `iconv`
+  does). Such a file is scanned as text instead of failing as unreadable, and a strict decoder may read
+  it differently from the gate.
+- **`git diff --raw` records are checked for shape, not consistency.** `diff-scan.sh` checks each record's
+  modes, object ids and status letter, but not that they agree with the status (a deletion's new side,
+  for example) or that the path is non-empty. Git writes consistent records; a git that exits 0 with an
+  inconsistent one could make the gate skip a file.
+- **Git LFS files are scanned as their pointers.** Both gates read the pointer stored in git, not the file
+  in LFS storage, so a file added through LFS passes whatever it contains. Keep source and documentation
+  out of LFS, or review LFS files by hand.
+- **Some test names claim more than their checks.** In `tests/gates.sh`, for example, "unchanged files are
+  not read" shows only that an unchanged file gives no finding, the exempt case triggers two rules, not
+  every rule, the shallow-fetch case does not show that ancestry was skipped, the workflow-order case reads
+  script names from the YAML text rather than from each job's steps, and the shared assertion counts
+  annotations instead of matching each one to its finding. A passing case shows what its checks assert,
+  not everything its name says.
+- **The two cargo steps do not share one path boundary.** `workspace-check.sh` sees members and their
+  direct `path` dependencies but neither the resolved graph nor `[patch]` overrides; cargo-deny resolves
+  those in a container that also sees the base checkout. An override that points outside the pull
+  request tree is resolved from whatever is there, without the workspace check.
+- **An impostor check is not tested for the case where the real job never runs.** A same-named job in
+  another workflow did not satisfy the required check while the real job ran and failed. Whether it would
+  when the real job is never created was not tested; keep the job names unique and `.github/` owned.
+- **The gap gate searches for markers as bytes.** A `GAP-<nn>` marker in UTF-16 or another encoding that
+  is not ASCII-compatible is not found.
+- **The cargo-deny archive is not checked against a hash.** The pinned action downloads a fixed cargo-deny
+  version without a checksum (see below), so the binary that runs depends on the release host at run time.
+- **The lock delta reads three line types.** The table compares only `name`, `version` and `source`;
+  checksum and dependency-list changes do not appear in it, and the file is not validated as TOML there
+  (cargo still parses it in `cleanroom-deps`).
 
 ## A PR the checks pass may still need review
 
@@ -45,10 +125,12 @@ Read back from the GitHub API on 2026-12-03, after the round-1 fixes:
   repository had no Actions policy): active, workflow path `.github/workflows/cleanroom-gate.yml` only,
   allowed events `pull_request_target` only.
 
-Code-owner review stays off until a separate non-owner account exists to push the agent's work: with the
-only code owner as the author, turning it on would block every pull request (see `docs/INSTALL.md`,
-section 4). Until then, a pull request from anyone with write access that changes the gate, its policy or
-tool configuration can merge once both checks pass.
+Code-owner review stays off until a separate non-owner account exists to push the agent's work. With the
+only code owner as the author it would not hold anything: an author cannot approve their own pull request,
+and in the 2026-12-03 run, with zero required approvals, GitHub did not even request the review (see
+"Also observed" below and `docs/INSTALL.md`, section 4). With one required approval it was not tested.
+Until then, a pull request from anyone with write access that changes the gate, its policy or tool
+configuration can merge once both checks pass.
 
 ## What the pinned actions fetch
 
@@ -110,9 +192,12 @@ Also observed in the run:
 ## Round-1 fixes, checked on 2026-12-03
 
 [`tests/gates.sh`](tests/gates.sh) builds throwaway git repositories and runs the gate scripts against them;
-the `gate-tests` workflow runs it on every pull request (not a required check). On Ubuntu it passed all 38
-cases with the current scripts. Run against the scripts as they were before these fixes, it failed 25,
-every case the fixes target, and passed the 13 that check unchanged behaviour
+the `gate-tests` workflow runs it on pull requests into `main` for which GitHub runs the `pull_request`
+event (GitHub does not run it while a pull request has a merge conflict); it is not a required check. On
+Ubuntu it passed all 38 cases with the current scripts. Run against the scripts as they were before these
+fixes, 37 cases ran (the check of this repository's own copies runs only on them): 24 failed, every case
+the fixes target, and the 13 that check unchanged behaviour passed. The summary line said "25 failed"
+because it counted two failed assertions of one case separately
 ([#21](https://github.com/finalseries/cleanroom-ai/pull/21)).
 
 Pull requests opened against the gate on GitHub, each closed unmerged:
@@ -164,14 +249,4 @@ was the new one. `cleanroom-diff` checked out the workflow commit and failed: th
 Before this repository had an Actions event policy, the `cleanroom` run for #23 ended with
 `startup_failure` and no jobs, and neither required check appeared; see `docs/INSTALL.md`.
 
-Still open after round 2:
-
-- Code-owner approval (see "This repository's settings").
-- `workspace-check.sh` reads workspace members only (`cargo metadata --no-deps`), and cargo-deny runs in a
-  container that sees the whole job directory, so the two steps do not share one path boundary for path
-  dependencies and `[patch]` overrides. Giving them one would mean running cargo-deny outside the action.
-- A pull request where the real `cleanroom-diff` or `cleanroom-deps` job is never created is not tested
-  against an impostor check of the same name.
-- The gap gate searches the head tree for markers as bytes; files in other text encodings are not decoded.
-- The cargo-deny archive the action downloads is not checked against a hash (see above).
-- `lock-delta.sh` reads three line types of `Cargo.lock`, not TOML.
+What stayed open after round 2 is listed under [Known limits](#known-limits-of-v01).

@@ -15,7 +15,8 @@
 # Fails on, in each such file:
 #   - an SPDX license tag whose value is not exactly one of the "spdx" lines of
 #     policy.txt (see "SPDX tags" below);
-#   - a copyright line whose holder policy.txt does not allow;
+#   - a copyright notice whose holder policy.txt does not allow (see
+#     "Copyright notices" below);
 #   - well-known license text, outside the license files policy.txt names;
 #   - content that is not UTF-8 text without NUL bytes (the rules above could
 #     not read it).
@@ -32,13 +33,36 @@
 # colon. The value is the rest of the line, with blanks at both ends removed
 # and then at most one of these closers removed from its end, with the blanks
 # before it:   */   (C-style comment)   -->   (HTML comment)   `   (Markdown
-# inline code). The value must then equal an "spdx" line of policy.txt byte for
-# byte. Nothing else is parsed: a different letter case, other spacing, extra
-# text or another closer fails. A file that must show other values (tests,
-# documentation) is listed as exempt in policy.txt.
+# inline code). One exception: when the tag stands inside a Markdown inline
+# code span (an odd number of backticks before it on the line), the value ends
+# at the next backtick, so a sentence may go on after the span. The value must
+# then equal an "spdx" line of policy.txt byte for byte. Nothing else is
+# parsed: a different letter case, other spacing, extra text or another closer
+# fails. A file that must show other values (tests, documentation) is listed
+# as exempt in policy.txt.
 #
-# Fails closed: a git command that fails stops the scan with exit status 2.
-# Findings give exit status 1.
+# How copyright notices are found. A line holds one when it has:
+#   - SPDX-FileCopyrightText or SPDX-SnippetCopyrightText (any letter case),
+#     optional blanks and a colon, anywhere on the line; or
+#   - at its start, after blanks, comment markers (any run of / * # ; % !,
+#     two or more -, <!--, {#, {-, (*) and HTML start tags such as <footer>:
+#     the word Copyright or COPYRIGHT (an s may follow) and then a blank, a
+#     colon, (c), the copyright sign or a digit; or the copyright sign. No
+#     year is needed. Not applied in the license files policy.txt names,
+#     whose text uses the word in sentences; or
+#   - anywhere on the line, in any letter case: copyright followed by (c),
+#     the copyright sign or a digit; the copyright sign followed by a digit;
+#     (c) followed by a four-digit year.
+# The holder is the rest of the line, with the marker, (c), the copyright
+# sign, four-digit years, the separators - , : ; and a leading "by" removed
+# from its front, and comment closers ( */ --> #} %} *) ), backticks, HTML
+# end tags such as </footer>, "All rights reserved" and . , ; removed from its
+# end. It must equal a "copyright" line of policy.txt (a run of blanks counts
+# as one blank). Nothing else is read as a notice: REUSE.toml, .license files
+# and DEP-5 files are scanned as ordinary text only.
+#
+# Exit status: 0 no findings; 1 findings, or no merge base between <base> and
+# <head>; 2 a git command or another tool failed (the scan stops: fail closed).
 set -euo pipefail
 export LC_ALL=C
 
@@ -74,10 +98,15 @@ cd "$(git rev-parse --show-toplevel)"
 base_sha=$(git rev-parse --verify --quiet "${base_ref}^{commit}") || die "cannot resolve base"
 head_sha=$(git rev-parse --verify --quiet "${head_ref}^{commit}") || die "cannot resolve head"
 
-if ! mb=$(git merge-base "$base_sha" "$head_sha"); then
-  printf '::error::diff-scan: no merge base between base and head; refusing to scan\n'
-  exit 1
-fi
+# git merge-base exits 1 when the commits share no ancestor, and with another
+# status when git itself fails.
+mb_rc=0
+mb=$(git merge-base "$base_sha" "$head_sha") || mb_rc=$?
+case "$mb_rc" in
+  0) ;;
+  1) printf '::error::diff-scan: no merge base between base and head; refusing to scan\n'; exit 1 ;;
+  *) die "git merge-base failed with status $mb_rc" ;;
+esac
 
 root=${CLEANROOM_CARGO_ROOT:-.}
 root=${root#./}
@@ -161,9 +190,14 @@ rules_awk='
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function report(n, rule, msg) { printf "%d\t%s\t%s\n", n, rule, msg }
 function cut(s) { return length(s) > 160 ? substr(s, 1, 160) "..." : s }
-function check_spdx(n, line,   value) {
+function check_spdx(n, line,   value, before, i) {
   if (!match(tolower(line), /spdx-license-identifier[ \t]*:/)) return
-  value = trim(substr(line, RSTART + RLENGTH))
+  value = substr(line, RSTART + RLENGTH)
+  # Inside a Markdown code span (an odd number of backticks before the tag),
+  # the value ends at the next backtick.
+  before = substr(line, 1, RSTART - 1)
+  if (gsub(/`/, "", before) % 2 == 1 && (i = index(value, "`")) > 0) value = substr(value, 1, i - 1)
+  value = trim(value)
   # The closers removed from the end of the value: */ --> and a backtick.
   sub(/[ \t]*(\*\/|-->|`)$/, "", value)
   if (value in SPDX) return
@@ -171,9 +205,13 @@ function check_spdx(n, line,   value) {
   else report(n, "spdx", "SPDX license tag value is not exactly an expression policy.txt allows: \"" cut(value) "\"")
 }
 function check_copyright(n, line,   lc, s, prev, holder) {
+  sub(/[ \t]+$/, "", line)
   lc = tolower(line)
-  if (match(lc, /spdx-filecopyrighttext[:]/)) {
+  if (match(lc, /spdx-(file|snippet)copyrighttext[ \t]*:/)) {
     s = substr(line, RSTART + RLENGTH)
+  } else if (!licfile && match(line, LEAD) && substr(line, RLENGTH + 1) ~ /^((Copyright|COPYRIGHT)[sS]?([ \t:]|\([cC]\)|\302\251|[0-9])|\302\251)/) {
+    # A notice at the start of the line; the year may be left out.
+    s = substr(line, RLENGTH + 1)
   } else if (match(lc, /copyright[ \t]*(\(c\)|\302\251|[0-9])/) || match(lc, /\302\251[ \t]*[0-9]/) || match(lc, /\(c\)[ \t]*[0-9][0-9][0-9][0-9]/)) {
     s = substr(line, RSTART)
   } else {
@@ -191,12 +229,12 @@ function check_copyright(n, line,   lc, s, prev, holder) {
     sub(/^[-,:;]/, "", s)
   }
   sub(/^[Bb][Yy][ \t]+/, "", s)
-  # Strip comment closers and boilerplate from the end.
+  # Strip comment closers, backticks, HTML end tags and boilerplate from the end.
   prev = ""
   while (s != prev) {
     prev = s
     s = trim(s)
-    sub(/(\*\/|-->|#\}|%\}|\*\))$/, "", s)
+    sub(/(\*\/|-->|#\}|%\}|\*\)|`|<\/[A-Za-z][A-Za-z0-9]*>)$/, "", s)
     sub(/[Aa]ll [Rr]ights [Rr]eserved\.?$/, "", s)
     sub(/[.,;]$/, "", s)
   }
@@ -212,6 +250,8 @@ function check_license_text(n, line,   lc, i) {
   }
 }
 BEGIN {
+  # Blanks, comment markers and HTML start tags at the start of a line.
+  LEAD = "^[ \t]*(([/*#;%!]+|--+|<!--|[{][#-]|[(][*]|<[A-Za-z][^<>]*>)[ \t]*)*"
   while ((getline l < spdx_file) > 0) SPDX[l] = 1
   while ((getline l < holder_file) > 0) { gsub(/[ \t]+/, " ", l); HOLDER[l] = 1 }
   # Distinctive phrases of common license texts and headers, lowercase.
