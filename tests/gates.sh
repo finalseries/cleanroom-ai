@@ -49,6 +49,9 @@ unset CLEANROOM_CARGO_ROOT CLEANROOM_RUST
 # Strings the gates react to.
 TAG="SPDX-License""-Identifier:"
 CR="Copy""right"
+FCT="SPDX-File""CopyrightText:"
+SCT="SPDX-Snippet""CopyrightText:"
+SIGN=$'\xc2\xa9'
 GAP="GAP"
 gap_id() { printf '%s-%s' "${GAP}" "$1"; }
 PHRASE="Permi""ssion is hereby granted, free of charge, to any person obtaining a copy"
@@ -342,6 +345,89 @@ t_diff_manifest_text() {
   diff_passes
   end_case
 }
+t_diff_copyright_forms_allowed() {
+  mkgates; base_repo
+  put src/c.rs "// $FCT 2026 The test authors\n// $SCT 2026 The test authors\n// $SCT The test authors\n// $CR The test authors\n/* $CR (C) The test authors */\n# $SIGN The test authors\n * $CR: 2025-2026 The test authors\n"
+  HEAD=$(commit head)
+  diff_run "[R3-H01] each supported copyright notice form with an allowed holder passes, with or without a year"
+  diff_passes
+  end_case
+}
+t_diff_copyright_forms_foreign() {
+  mkgates; base_repo
+  put src/c.rs "// $FCT 2026 Example Upstream\n// $SCT 2026 Example Upstream\n// $SCT Example Upstream\n// $CR Example Upstream\n/* $CR (C) Example Upstream */\n# $SIGN Example Upstream\n * $CR: 2025-2026 Example Upstream\n"
+  HEAD=$(commit head)
+  diff_run "[R3-H01] each supported copyright notice form with a foreign holder fails, with or without a year"
+  rc_is 1
+  local n want=()
+  for n in 1 2 3 4 5 6 7; do
+    want+=("finding: [copyright] src/c.rs:$n: copyright holder not allowed by policy.txt: Example Upstream")
+  done
+  findings_are "${want[@]}"
+  end_case
+}
+t_diff_copyright_word_in_prose() {
+  mkgates; base_repo
+  put docs/notes.md "$(printf '%s' "$CR" | tr 'C' 'c') notices stay in each file.\n"
+  put LICENSE "   $CR [yyyy] [name of $(printf '%s' "$CR" | tr 'C' 'c') owner]\n"
+  HEAD=$(commit head)
+  diff_run "the year-less form needs Copyright in capitals at the line start, and is not applied in license files"
+  diff_passes
+  end_case
+}
+t_diff_prose_allowed() {
+  mkgates; base_repo
+  put docs/guide.md "Each Rust file starts with \`// $TAG MIT\`.\nA file that starts with \`$TAG MIT OR Apache-2.0\` passes, as the footer shows.\n"
+  put site/index.html "<footer>$CR 2026 The test authors</footer>\n<p class=\"small\">$SIGN The test authors</p>\n"
+  HEAD=$(commit head)
+  diff_run "[R3-M01] an allowed value in Markdown inline code mid-sentence and an allowed holder in an HTML footer pass"
+  diff_passes
+  end_case
+}
+t_diff_prose_foreign() {
+  mkgates; base_repo
+  put docs/guide.md "Each Rust file starts with \`// $TAG GPL-3.0-only\`.\nA file that starts with \`$TAG MIT OR GPL-3.0-only\` passes, as the footer shows.\n"
+  put site/index.html "<footer>$CR 2026 Example Upstream</footer>\n<p class=\"small\">$SIGN Example Upstream</p>\n"
+  HEAD=$(commit head)
+  diff_run "[R3-M01] a disallowed value or holder in the same Markdown and HTML positions still fails"
+  rc_is 1
+  findings_are \
+    "finding: [spdx] docs/guide.md:1: $SPDX_BAD: \"GPL-3.0-only\"" \
+    "finding: [spdx] docs/guide.md:2: $SPDX_BAD: \"MIT OR GPL-3.0-only\"" \
+    'finding: [copyright] site/index.html:1: copyright holder not allowed by policy.txt: Example Upstream' \
+    'finding: [copyright] site/index.html:2: copyright holder not allowed by policy.txt: Example Upstream'
+  end_case
+}
+t_diff_no_merge_base() {
+  mkgates; base_repo
+  git -C "$R" switch -q --orphan other
+  put src/z.rs 'pub fn z() {}\n'
+  HEAD=$(commit unrelated)
+  diff_run "head and base without a common ancestor fail with exit status 1"
+  rc_is 1
+  has_line '::error::diff-scan: no merge base between base and head; refusing to scan'
+  lacks_match '^diff-scan: passed'
+  end_case
+}
+t_diff_merge_base_error() {
+  mkgates; base_repo
+  put src/a.rs 'pub fn a() -> u8 {\n    7\n}\n'
+  HEAD=$(commit head)
+  # A git whose merge-base fails as git itself fails (status 128).
+  mkdir -p "$tmp/shim-mb"
+  cat >"$tmp/shim-mb/git" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in *" merge-base "*) echo "fatal: simulated failure" >&2; exit 128 ;; esac
+exec "$REAL_GIT" "$@"
+EOF
+  chmod +x "$tmp/shim-mb/git"
+  begin "diff-scan: [R3-H07] a failing git merge-base is a tool error (exit status 2), not 'no merge base'"
+  OUT=$(cd "$R" && PATH="$tmp/shim-mb:$PATH" "$G/diff-scan.sh" "$BASE" "$HEAD" 2>&1); RC=$?
+  rc_is 2
+  has_line 'diff-scan: git merge-base failed with status 128'
+  lacks_match 'no merge base'
+  end_case
+}
 
 # ---------------------------------------------------------------- gap-gate
 
@@ -458,6 +544,17 @@ t_gap_marker() {
     "finding: GAP marker outside specs/: src/x\\x0A::warning::injected.rs:1: $(gap_id 09)"
   end_case
 }
+t_gap_grep_read_error() {
+  mkgates; base_repo
+  put src/a.rs 'pub fn a() -> u8 {\n    8\n}\n'
+  HEAD=$(commit head)
+  drop_object "$(git -C "$R" rev-parse "$HEAD:README.md")"
+  gap_run "[R3-H02] an unreadable ordinary file during the marker search is a read error, not 'no marker'"
+  rc_is 2
+  has_match '^gap-gate: git grep failed with status 1: .*unable to read'
+  lacks_match '^gap-gate: passed'
+  end_case
+}
 
 # ---------------------------------------------------------------- lock-delta
 
@@ -524,6 +621,21 @@ t_lock_unquoted() {
   lock_run "[R2-H03] a version line not in cargo's form is an error"
   rc_is 2
   has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}: line 9: unexpected form of a name, version or source line"
+  end_case
+}
+t_lock_source_absent() {
+  mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n$(pkg t 0.1.0)\n[[package]]\nname = \"u\"\nversion = \"1.0.0\"\n"
+  lock_run "a package entry without a source line is listed with no source"
+  rc_is 0
+  rows_are '| added | u | - | 1.0.0 | - |'
+  end_case
+}
+t_lock_source_damaged() {
+  mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n[[package]]\nname = \"t\"\nversion = \"0.2.0\"\nsource \"$SRC\"\n"
+  lock_run "[R3-H05] a source line without '=' is an error, not 'no source'"
+  rc_is 2
+  has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}: line 10: unexpected form of a name, version or source line"
+  lacks_match '^\| changed \|'
   end_case
 }
 

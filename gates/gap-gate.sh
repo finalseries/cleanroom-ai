@@ -20,7 +20,9 @@
 # Fails when a marker exists outside specs/, an entry is open, a resolved entry
 # names a requirement id that does not occur in specs/, or GAPS.md is anything
 # other than the format above (including duplicate ids and unknown statuses).
-# A git read error stops the gate with exit status 2.
+# A git read error stops the gate with exit status 2. git grep exits 1 both
+# when nothing matches and when it could not read an object; anything it writes
+# to standard error is therefore taken as a read error.
 # The gate checks that an answer is referenced, not that it is right.
 set -euo pipefail
 export LC_ALL=C
@@ -66,10 +68,12 @@ printf 'gap-gate: head %s\n' "$head_sha"
 # 1. Markers outside specs/. With -z, git prints "<sha>:<path>\0<line>\0<match>\n".
 markers="$work/markers"
 set +e
-git grep -z --text -n -w -E -o 'GAP-[0-9]+' "$head_sha" -- . ':(exclude)specs/' >"$markers"
+git grep -z --text -n -w -E -o 'GAP-[0-9]+' "$head_sha" -- . ':(exclude)specs/' >"$markers" 2>"$work/grep-err"
 rc=$?
 set -e
-[ "$rc" -le 1 ] || die "git grep failed with status $rc"
+if [ "$rc" -gt 1 ] || [ -s "$work/grep-err" ]; then
+  die "git grep failed with status $rc: $(show "$(head -n 1 "$work/grep-err")")"
+fi
 name=''
 while IFS= read -r -d '' name; do
   IFS= read -r -d '' lineno || die "cannot parse git grep output"
@@ -158,9 +162,10 @@ else
             RESOLVED)
               resolved_count=$((resolved_count + 1))
               set +e
-              git grep -q -F -w -e "$b" "$head_sha" -- specs ':(exclude)specs/GAPS.md'
+              git grep -q -F -w -e "$b" "$head_sha" -- specs ':(exclude)specs/GAPS.md' 2>"$work/grep-err"
               rc=$?
               set -e
+              [ ! -s "$work/grep-err" ] || die "git grep failed with status $rc: $(show "$(head -n 1 "$work/grep-err")")"
               case "$rc" in
                 0) ;;
                 1) problem "specs/GAPS.md: $(show "$a") is resolved by '$(show "$b")', which does not occur in specs/" ;;
