@@ -13,6 +13,9 @@
 #   - a member, or a path dependency of a member, lies outside <dir>;
 #   - cargo cannot read the workspace.
 # <cargo root> is $CLEANROOM_CARGO_ROOT, default "." (the repository root).
+# $CLEANROOM_RUST, when set, names the rustup toolchain to run (cargo
+# +<toolchain>); the workflow sets it to the version cargo-deny runs with, so
+# both read the manifests with the same cargo. The version is printed.
 # Needs cargo and jq. Exit status: 0 passed, 1 findings, 2 usage or tool error.
 set -euo pipefail
 export LC_ALL=C
@@ -36,6 +39,11 @@ show() {
 [ "$#" -eq 1 ] || die "usage: workspace-check.sh <dir>"
 dir=$1
 command -v cargo >/dev/null || die "cargo is required"
+cargo=(cargo)
+if [ -n "${CLEANROOM_RUST-}" ]; then
+  [[ $CLEANROOM_RUST =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]] || die "CLEANROOM_RUST is not a toolchain name"
+  cargo+=("+$CLEANROOM_RUST")
+fi
 command -v jq >/dev/null || die "jq is required"
 
 root=${CLEANROOM_CARGO_ROOT:-.}
@@ -78,8 +86,11 @@ done <"$list"
   exit 1
 }
 
+version=$("${cargo[@]}" --version) || die "cannot run ${cargo[*]}"
+printf 'workspace-check: %s
+' "$version"
 meta="$work/metadata.json"
-if ! cargo metadata --format-version 1 --no-deps --offline --manifest-path "$ws/Cargo.toml" >"$meta" 2>"$work/err"; then
+if ! "${cargo[@]}" metadata --format-version 1 --no-deps --offline --manifest-path "$ws/Cargo.toml" >"$meta" 2>"$work/err"; then
   printf 'workspace-check: cargo metadata failed on the pull request tree:\n'
   while IFS= read -r l || [ -n "$l" ]; do printf '  | %s\n' "$(show "$l")"; done <"$work/err"
   printf '::error title=cleanroom workspace::cargo could not read the workspace; see the job log\n'

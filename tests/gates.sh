@@ -6,8 +6,13 @@
 # Builds throwaway git repositories in a temporary directory and runs the gate
 # scripts from <gate-dir> (default: .github/cleanroom of this repository)
 # against them. Point <gate-dir> at an older copy of the scripts to see which
-# cases that copy fails. Where a script does not exist in that copy, the case
-# runs what the older workflow ran instead (noted in the case).
+# cases that copy fails.
+#
+# Each case prints exactly one verdict line (ok, FAILED or skip) and is counted
+# once. A case states the exit status it wants and the exact finding or error
+# lines; where a gate reports findings, the case lists all of them, so a
+# missing or an extra finding fails it. Every line a GitHub runner could read
+# as a workflow command must be one of the gates' fixed-format annotations.
 #
 # Cases marked [linux] need real symlinks on disk and are skipped elsewhere.
 # Cases that run cargo need cargo and jq and are skipped when either is missing.
@@ -39,7 +44,7 @@ cat >"$GIT_CONFIG_GLOBAL" <<'EOF'
 [advice]
 	detachedHead = false
 EOF
-unset CLEANROOM_CARGO_ROOT
+unset CLEANROOM_CARGO_ROOT CLEANROOM_RUST
 
 # Strings the gates react to.
 TAG="SPDX-License""-Identifier:"
@@ -47,6 +52,7 @@ CR="Copy""right"
 GAP="GAP"
 gap_id() { printf '%s-%s' "${GAP}" "$1"; }
 PHRASE="Permi""ssion is hereby granted, free of charge, to any person obtaining a copy"
+SPDX_BAD="SPDX license tag value is not exactly an expression policy.txt allows"
 
 linux=0
 [ "$(uname -s)" = Linux ] && linux=1
@@ -54,18 +60,21 @@ have_cargo=0
 command -v cargo >/dev/null && command -v jq >/dev/null && have_cargo=1
 
 passed=0 failed=0 skipped=0
-OUT='' RC=0
+OUT='' RC=0 CASE='' WHY=''
 
 # ---------------------------------------------------------------- helpers
 
 ngates=0
 # mkgates [extra policy lines...]: a copy of the gate scripts with a test policy.
+# The policy allows the full expressions below. "spdx LLVM-exception" is there
+# so that an older diff-scan.sh, which read single ids, accepts the same
+# allowed tags; it changes nothing for exact matching.
 mkgates() {
   local d="$tmp/gates$((ngates += 1))" l
   mkdir -p "$d"
   cp "$gates_src"/*.sh "$d"/
   {
-    printf 'spdx MIT\nspdx Apache-2.0\nspdx LLVM-exception\n'
+    printf 'spdx MIT OR Apache-2.0\nspdx MIT\nspdx Apache-2.0\nspdx Apache-2.0 WITH LLVM-exception\nspdx LLVM-exception\n'
     printf 'copyright The test authors\nlicense-file LICENSE\n'
     for l in "$@"; do printf '%s\n' "$l"; done
   } >"$d/policy.txt"
@@ -88,21 +97,36 @@ drop_object() { rm -f "$R/.git/objects/${1:0:2}/${1:2}"; }
 
 run() { OUT=$(cd "$R" && "$@" 2>&1); RC=$?; }
 
+# A case: begin, then checks, then end. The first failed check is the reason.
+begin() { CASE=$1; WHY=''; }
+why() { [ -n "$WHY" ] || WHY=$1; }
+rc_is() { [ "$RC" = "$1" ] || why "exit status $RC, want $1"; }
+has_line() { printf '%s\n' "$OUT" | grep -Fxq -- "$1" || why "no output line: $1"; }
+has_match() { printf '%s\n' "$OUT" | grep -Eq -- "$1" || why "no output line matching /$1/"; }
+lacks_match() { if printf '%s\n' "$OUT" | grep -Eq -- "$1"; then why "an output line matches /$1/"; fi; }
+# findings_are <line>...: the "finding:" lines are exactly these, in order,
+# and there is one ::error annotation per finding.
+findings_are() {
+  local want got n
+  if [ "$#" -eq 0 ]; then want=''; else want=$(printf '%s\n' "$@"); fi
+  got=$(printf '%s\n' "$OUT" | grep '^finding: ' || true)
+  [ "$got" = "$want" ] || why "finding lines differ from the $# expected"
+  n=$(printf '%s\n' "$OUT" | grep -c '^::error' || true)
+  [ "$n" = "$#" ] || why "$n ::error annotations, want $#"
+}
 # Lines a GitHub runner could read as workflow commands: only the gates' own
 # fixed-format annotations may appear.
-injected() { printf '%s\n' "$OUT" | sed 's/^[[:space:]]*//' | grep '^::' | grep -Ev '^::error (file=|title=)' || true; }
-
-# expect <name> <exit status> [<pattern the output must match>]
-expect() {
-  local name=$1 want=$2 pat=${3-} why=''
-  [ "$RC" = "$want" ] || why="exit status $RC, want $want"
-  if [ -z "$why" ] && [ -n "$pat" ] && ! printf '%s\n' "$OUT" | grep -Eq -- "$pat"; then why="output does not match /$pat/"; fi
-  if [ -z "$why" ] && [ -n "$(injected)" ]; then why="output has an injected workflow command"; fi
-  if [ -z "$why" ]; then
-    passed=$((passed + 1)); printf 'ok      %s\n' "$name"
+injected() {
+  printf '%s\n' "$OUT" | sed 's/^[[:space:]]*//' | grep '^::' |
+    grep -Ev '^::error (file=[^:,]*(,line=[1-9][0-9]*)?,)?title=cleanroom [a-z-]+::|^::error::diff-scan: no merge base' || true
+}
+end_case() {
+  [ -z "$(injected)" ] || why "output has a line a runner could read as a workflow command"
+  if [ -z "$WHY" ]; then
+    passed=$((passed + 1)); printf 'ok      %s\n' "$CASE"
   else
-    failed=$((failed + 1)); printf 'FAILED  %s: %s\n' "$name" "$why"
-    printf '%s\n' "$OUT" | sed 's/^/        | /' | head -n 25
+    failed=$((failed + 1)); printf 'FAILED  %s: %s\n' "$CASE" "$WHY"
+    printf '%s\n' "$OUT" | sed 's/^/        | /' | head -n 30
   fi
 }
 skip() { skipped=$((skipped + 1)); printf 'skip    %s (%s)\n' "$1" "$2"; }
@@ -117,53 +141,126 @@ base_repo() {
 
 # ---------------------------------------------------------------- diff-scan
 
-diff_case() { # <name> <exit status> <pattern>; head is HEAD of $R
-  run "$G/diff-scan.sh" "$BASE" "$HEAD"
-  expect "diff-scan: $1" "$2" "${3-}"
-}
+diff_run() { begin "diff-scan: $1"; run "$G/diff-scan.sh" "$BASE" "$HEAD"; }
+diff_passes() { rc_is 0; findings_are; has_line 'diff-scan: passed, no findings'; }
 
 t_diff_clean() {
   mkgates; base_repo
   put src/a.rs 'pub fn a() -> u8 {\n    2\n}\n'
-  put src/b.rs "// $TAG MIT OR Apache-2.0\n/* $TAG (MIT OR Apache-2.0) */\n// $TAG Apache-2.0 WITH LLVM-exception\n// $CR 2026 The test authors\n"
+  put src/b.rs "// $TAG MIT OR Apache-2.0\n/* $TAG MIT */\n// $TAG Apache-2.0 WITH LLVM-exception\n// $CR 2026 The test authors\n"
+  put docs/tags.md "<!-- $TAG Apache-2.0 -->\nShown in Markdown: \`$TAG MIT OR Apache-2.0\`\n"
+  put Cargo.toml "# $TAG MIT\r\n[workspace]\r\n"
   HEAD=$(commit head)
-  diff_case "clean change with allowed SPDX expressions passes" 0 'passed'
+  diff_run "allowed values with each supported closer pass (C, HTML, Markdown code, CRLF)"
+  diff_passes
+  has_line '  A src/b.rs'
+  has_line '  M src/a.rs'
+  end_case
 }
 t_diff_foreign() {
   mkgates; base_repo
   put src/b.rs "// $TAG GPL-3.0-only\n// $CR 2020 Example Upstream\n// $PHRASE\n"
   HEAD=$(commit head)
-  diff_case "foreign SPDX id, copyright holder and license text fail" 1 '\[spdx\].*GPL-3.0-only'
+  diff_run "foreign SPDX value, copyright holder and license text each fail on their own line"
+  rc_is 1
+  findings_are \
+    "finding: [spdx] src/b.rs:1: $SPDX_BAD: \"GPL-3.0-only\"" \
+    "finding: [copyright] src/b.rs:2: copyright holder not allowed by policy.txt: Example Upstream" \
+    "finding: [license-text] src/b.rs:3: well-known license text outside the license files: \"${PHRASE% obtaining a copy}\""
+  has_line "::error file=src/b.rs,line=1,title=cleanroom spdx::$SPDX_BAD: \"GPL-3.0-only\""
+  end_case
 }
-t_diff_spdx_comma() {
+t_diff_spdx_lowercase_operator() {
   mkgates; base_repo
-  put src/b.rs "// $TAG MIT, GPL-3.0-only\n"
+  put src/b.rs "// $TAG MIT or Apache-2.0\n// $TAG Apache-2.0 with LLVM-exception\n"
   HEAD=$(commit head)
-  diff_case "[H3] SPDX expression with a comma fails as unparsable" 1 '\[spdx\]'
+  diff_run "[R2-H01] allowed ids joined by a lower-case operator fail"
+  rc_is 1
+  findings_are \
+    "finding: [spdx] src/b.rs:1: $SPDX_BAD: \"MIT or Apache-2.0\"" \
+    "finding: [spdx] src/b.rs:2: $SPDX_BAD: \"Apache-2.0 with LLVM-exception\""
+  end_case
 }
-t_diff_spdx_slash() {
+t_diff_spdx_not_exact() {
   mkgates; base_repo
-  put src/b.rs "// $TAG MIT/GPL-2.0-only\n"
+  put src/b.rs "// $TAG MIT, GPL-3.0-only\n// $TAG MIT/GPL-2.0-only\n// $TAG MIT AND\n// $TAG (MIT OR Apache-2.0)\n// $TAG MIT  OR Apache-2.0\n// $TAG MIT extra\n{# $TAG MIT #}\n// $TAG\n"
+  put docs/x.md "\`$TAG GPL-3.0-only\`\n"
   HEAD=$(commit head)
-  diff_case "[H3] SPDX expression with a slash fails as unparsable" 1 '\[spdx\]'
-}
-t_diff_spdx_dangling() {
-  mkgates; base_repo
-  put src/b.rs "// $TAG MIT AND\n"
-  HEAD=$(commit head)
-  diff_case "[H3] incomplete SPDX expression fails" 1 '\[spdx\].*cannot be parsed'
+  diff_run "values that are not exactly an allowed expression fail, one finding each"
+  rc_is 1
+  findings_are \
+    "finding: [spdx] docs/x.md:1: $SPDX_BAD: \"GPL-3.0-only\"" \
+    "finding: [spdx] src/b.rs:1: $SPDX_BAD: \"MIT, GPL-3.0-only\"" \
+    "finding: [spdx] src/b.rs:2: $SPDX_BAD: \"MIT/GPL-2.0-only\"" \
+    "finding: [spdx] src/b.rs:3: $SPDX_BAD: \"MIT AND\"" \
+    "finding: [spdx] src/b.rs:4: $SPDX_BAD: \"(MIT OR Apache-2.0)\"" \
+    "finding: [spdx] src/b.rs:5: $SPDX_BAD: \"MIT  OR Apache-2.0\"" \
+    "finding: [spdx] src/b.rs:6: $SPDX_BAD: \"MIT extra\"" \
+    "finding: [spdx] src/b.rs:7: $SPDX_BAD: \"MIT #}\"" \
+    'finding: [spdx] src/b.rs:8: SPDX license tag without a value'
+  end_case
 }
 t_diff_spdx_lowercase_tag() {
   mkgates; base_repo
   put src/b.rs "# $(printf '%s' "$TAG" | tr 'A-Z' 'a-z') GPL-3.0-only\n"
   HEAD=$(commit head)
-  diff_case "[H3] SPDX tag in lower case is still read" 1 '\[spdx\].*GPL-3.0-only'
+  diff_run "SPDX tag in lower case is still read"
+  rc_is 1
+  findings_are "finding: [spdx] src/b.rs:1: $SPDX_BAD: \"GPL-3.0-only\""
+  end_case
+}
+t_diff_whole_file() {
+  mkgates; newrepo
+  put src/a.rs "// $TAG GPL-3.0-only\npub fn a() -> u8 {\n    1\n}\n"
+  put src/old.rs "// $TAG GPL-3.0-only\n"
+  BASE=$(commit base)
+  put src/a.rs "// $TAG GPL-3.0-only\npub fn a() -> u8 {\n    2\n}\n"
+  HEAD=$(commit head)
+  diff_run "a changed file is scanned whole: a line the pull request did not touch fails; unchanged files are not read"
+  rc_is 1
+  findings_are "finding: [spdx] src/a.rs:1: $SPDX_BAD: \"GPL-3.0-only\""
+  end_case
+}
+t_diff_no_final_newline() {
+  mkgates; base_repo
+  put src/a.rs 'pub fn a() -> u8 {\n    1\n}'
+  put notes.txt 'first\nlast line without a newline'
+  HEAD=$(commit head)
+  diff_run "[R2-M1] files whose last line has no newline pass"
+  diff_passes
+  end_case
+}
+t_diff_no_final_newline_tag() {
+  mkgates; base_repo
+  put src/b.rs "fn b() {}\n// $TAG GPL-3.0-only"
+  HEAD=$(commit head)
+  diff_run "a last line without a newline is still scanned"
+  rc_is 1
+  findings_are "finding: [spdx] src/b.rs:2: $SPDX_BAD: \"GPL-3.0-only\""
+  end_case
 }
 t_diff_utf16() {
   mkgates; base_repo
   printf '// %s GPL-3.0-only\n' "$TAG" | iconv -f UTF-8 -t UTF-16LE >"$R/src/c.rs"
+  printf 'x\0y\n' >"$R/src/d.bin"
   HEAD=$(commit head)
-  diff_case "[H3] UTF-16 file the rules cannot read fails" 1 '\[encoding\]'
+  diff_run "UTF-16 text and a file with NUL bytes fail: the rules cannot read them"
+  rc_is 1
+  findings_are \
+    'finding: [encoding] src/c.rs:0: file is not UTF-8 text without NUL bytes; the gate cannot read it (list the file as exempt in policy.txt if it must be added)' \
+    'finding: [encoding] src/d.bin:0: file is not UTF-8 text without NUL bytes; the gate cannot read it (list the file as exempt in policy.txt if it must be added)'
+  end_case
+}
+t_diff_blob_read_error() {
+  mkgates; base_repo
+  put src/b.rs 'pub fn b() {}\n'
+  HEAD=$(commit head)
+  drop_object "$(git -C "$R" rev-parse "$HEAD:src/b.rs")"
+  diff_run "an unreadable blob of a changed file stops the scan as a read error"
+  rc_is 2
+  has_match '^diff-scan: git cat-file failed with status [1-9][0-9]*$'
+  lacks_match '^diff-scan: passed'
+  end_case
 }
 t_diff_tree_read_error() {
   mkgates; base_repo
@@ -172,103 +269,152 @@ t_diff_tree_read_error() {
   put src/a.rs 'pub fn a() -> u8 {\n    3\n}\n'
   HEAD=$(commit head)
   drop_object "$(git -C "$R" rev-parse "$HEAD:keep")"
-  diff_case "[H3] unreadable tree object is a read error, not a pass" 2
+  diff_run "an unreadable tree object stops the scan as a read error"
+  rc_is 2
+  has_match '^diff-scan: git ls-tree failed with status [1-9][0-9]*$'
+  lacks_match '^diff-scan: passed'
+  end_case
 }
-t_diff_manifest_read_error() {
-  mkgates; base_repo
-  put Cargo.toml '[workspace]\nmembers = ["crates/x"]\n'
-  put crates/x/Cargo.toml '[package]\nname = "x"\nversion = "0.1.0"\n'
-  BASE=$(commit base2)
-  put src/a.rs 'pub fn a() -> u8 {\n    3\n}\n'
-  HEAD=$(commit head)
-  drop_object "$(git -C "$R" rev-parse "$HEAD:crates/x/Cargo.toml")"
-  diff_case "[H3] unreadable Cargo.toml is a read error, not 'no workspace table'" 2
-}
-t_diff_bad_patch() {
+t_diff_git_list_error() {
   mkgates; base_repo
   put src/a.rs 'pub fn a() -> u8 {\n    4\n}\n'
   HEAD=$(commit head)
-  # A git that appends a line no patch contains to every --unified=0 diff.
+  # A git whose file listing prints its output and then fails.
   mkdir -p "$tmp/shim"
   cat >"$tmp/shim/git" <<'EOF'
 #!/usr/bin/env bash
 "$REAL_GIT" "$@"
 rc=$?
-case " $* " in *" diff "*" --unified=0 "*) printf 'not part of any patch\n' ;; esac
+case " $* " in *" diff --raw "*) exit 1 ;; esac
 exit $rc
 EOF
   chmod +x "$tmp/shim/git"
+  begin "diff-scan: a failing git file listing stops the scan, even with output"
   OUT=$(cd "$R" && PATH="$tmp/shim:$PATH" "$G/diff-scan.sh" "$BASE" "$HEAD" 2>&1); RC=$?
-  expect "diff-scan: [H3] a patch it cannot parse fails" 1 '\[patch\]'
+  rc_is 2
+  has_line 'diff-scan: git diff failed with status 1'
+  end_case
 }
 t_diff_odd_name() {
   mkgates; base_repo
   index_add 100644 "$(blob 'data\n')" $'vendor/x\n::warning::injected by a file name'
   index_add 100644 "$(blob "// $TAG GPL-3.0-only\n")" $'src/tab\tname "q".rs'
   HEAD=$(commit_index head)
-  diff_case "[H3/M3] odd file names are reported escaped, never as workflow commands" 1 '\[vendored-path\] vendor/x\\x0A::warning'
-}
-t_diff_nested_workspace() {
-  mkgates; base_repo
-  put Cargo.toml '[workspace]\nmembers = ["crates/*"]\n'
-  put crates/y/Cargo.toml '[package]\nname = "y"\nversion = "0.1.0"\n\n[workspace]\n'
-  HEAD=$(commit head)
-  diff_case "nested workspace table fails" 1 '\[cargo-layout\].*workspace table'
+  diff_run "odd file names are reported escaped, never as workflow commands"
+  rc_is 1
+  findings_are \
+    "finding: [spdx] src/tab\\x09name \"q\".rs:1: $SPDX_BAD: \"GPL-3.0-only\"" \
+    'finding: [vendored-path] vendor/x\x0A::warning::injected by a file name:0: new file under a vendored-code directory'
+  has_line "::error file=src/tab\\x09name \"q\".rs,line=1,title=cleanroom spdx::$SPDX_BAD: \"GPL-3.0-only\""
+  has_line '::error file=vendor/x\x0A%3A%3Awarning%3A%3Ainjected by a file name,title=cleanroom vendored-path::new file under a vendored-code directory'
+  end_case
 }
 t_diff_exempt() {
   mkgates 'exempt third_party/'; base_repo
   put third_party/lib.c "// $TAG GPL-3.0-only\n"
   HEAD=$(commit head)
-  diff_case "exempt path in policy.txt is skipped" 0 'passed'
+  diff_run "a path exempt in policy.txt is skipped by every rule"
+  diff_passes
+  has_line '  A third_party/lib.c (exempt)'
+  end_case
+}
+t_diff_cargo_layout() {
+  mkgates; base_repo
+  put crates/Cargo.toml '[workspace]\nmembers = ["x"]\n'
+  put crates/Cargo.lock 'version = 3\n'
+  put tools/Cargo.toml '[package]\nname = "t"\nversion = "0.1.0"\n'
+  put tools/Cargo.lock 'version = 3\n'
+  HEAD=$(commit head)
+  begin "diff-scan: a Cargo.toml or Cargo.lock outside the cargo root fails"
+  OUT=$(cd "$R" && CLEANROOM_CARGO_ROOT=crates "$G/diff-scan.sh" "$BASE" "$HEAD" 2>&1); RC=$?
+  rc_is 1
+  findings_are \
+    'finding: [cargo-layout] tools/Cargo.lock:0: Cargo.lock outside the cargo root (crates); only crates/Cargo.lock is checked' \
+    'finding: [cargo-layout] tools/Cargo.toml:0: Cargo.toml outside the cargo root (crates); its dependencies would not be checked'
+  end_case
+}
+t_diff_manifest_text() {
+  mkgates; base_repo
+  put Cargo.toml '[workspace]\nmembers = ["crates/*"]\n'
+  put crates/a/Cargo.toml '[package]\nname = "a"\nversion = "0.1.0"\ndescription = """\nShows a manifest with\n[workspace]\nin its text.\n"""\n'
+  HEAD=$(commit head)
+  diff_run "[R2-M1] a manifest whose multi-line description mentions [workspace] passes"
+  diff_passes
+  end_case
 }
 
 # ---------------------------------------------------------------- gap-gate
 
 template=$(cat "$here/templates/specs/GAPS.md")
-gap_case() { # <name> <exit status> <pattern>
-  run "$G/gap-gate.sh" "$HEAD"
-  expect "gap-gate: $1" "$2" "${3-}"
-}
+gap_run() { begin "gap-gate: $1"; run "$G/gap-gate.sh" "$HEAD"; }
 gaps_repo() { # <entries text>
   base_repo
   put specs/req.md 'REQ-7 The answer.\n'
   printf '%s\n%b' "$template" "$1" >"$R/specs/GAPS.md"
   HEAD=$(commit head)
 }
+# Line number in GAPS.md of line <n> of the entries text.
+tl=$(printf '%s\n' "$template" | wc -l)
+gl() { printf '%s' "$((tl + $1))"; }
 
 t_gap_template() {
   mkgates; gaps_repo ''
-  gap_case "the template's own text is valid" 0 '0 open and 0 resolved'
+  gap_run "the template's own text is valid"
+  rc_is 0; findings_are
+  has_line 'gap-gate: specs/GAPS.md has 0 open and 0 resolved entries'
+  has_line 'gap-gate: passed'
+  end_case
 }
 t_gap_open() {
   mkgates; gaps_repo "\n## $(gap_id 01)\nStatus: open\nQuestion: What happens on overflow?\n"
-  gap_case "open entry fails" 1 'is open'
+  gap_run "an open entry fails"
+  rc_is 1
+  findings_are "finding: specs/GAPS.md: $(gap_id 01) is open"
+  end_case
 }
 t_gap_resolved() {
   mkgates; gaps_repo "\n## $(gap_id 01)\nStatus: resolved\nQuestion: What happens on overflow?\nSpec: REQ-7\n"
-  gap_case "resolved entry naming a requirement in specs/ passes" 0 '0 open and 1 resolved'
+  gap_run "a resolved entry naming a requirement in specs/ passes"
+  rc_is 0; findings_are
+  has_line 'gap-gate: specs/GAPS.md has 0 open and 1 resolved entries'
+  end_case
 }
 t_gap_resolved_missing() {
   mkgates; gaps_repo "\n## $(gap_id 01)\nStatus: resolved\nQuestion: What happens on overflow?\nSpec: REQ-8\n"
-  gap_case "resolved entry naming a missing requirement fails" 1 'does not occur in specs/'
+  gap_run "a resolved entry naming a missing requirement fails"
+  rc_is 1
+  findings_are "finding: specs/GAPS.md: $(gap_id 01) is resolved by 'REQ-8', which does not occur in specs/"
+  end_case
 }
 t_gap_h3() {
   mkgates; gaps_repo "\n### $(gap_id 02)\nStatus: open\nQuestion: Which byte order?\n"
-  gap_case "[H4] entry under a level-3 heading fails" 1 'GAPS.md line'
+  gap_run "an entry under a level-3 heading fails as a gap id before the first entry"
+  rc_is 1
+  findings_are "finding: specs/GAPS.md line $(gl 2): gap id before the first entry heading"
+  end_case
 }
 t_gap_case() {
   mkgates; gaps_repo "\n## Gap-02\nStatus: open\nQuestion: Which byte order?\n"
-  gap_case "[H4] entry heading in another letter case fails" 1 'GAPS.md line'
+  gap_run "an entry heading in another letter case fails"
+  rc_is 1
+  findings_are "finding: specs/GAPS.md line $(gl 2): not an entry heading (expected \"## GAP-<digits>\")"
+  end_case
 }
 t_gap_preamble() {
   mkgates; base_repo
   put specs/GAPS.md "# Spec gaps\n\n$(gap_id 03) Status: open. Question: Which byte order?\n"
   HEAD=$(commit head)
-  gap_case "[H4] gap id outside any entry fails" 1 'before the first entry heading'
+  gap_run "a gap id outside any entry fails"
+  rc_is 1
+  findings_are 'finding: specs/GAPS.md line 3: gap id before the first entry heading'
+  end_case
 }
 t_gap_trailing() {
   mkgates; gaps_repo "\n## $(gap_id 04)\nStatus: resolved\nQuestion: Which byte order?\nSpec: REQ-7\nStatus: open\n"
-  gap_case "[H4] unexpected line inside an entry fails" 1 'unexpected line'
+  gap_run "an unexpected line inside an entry fails"
+  rc_is 1
+  findings_are "finding: specs/GAPS.md line $(gl 6): $(gap_id 04): unexpected line (an entry is a heading, Status, Question and, when resolved, one Spec line)"
+  end_case
 }
 t_gap_symlink() {
   mkgates; base_repo
@@ -276,19 +422,28 @@ t_gap_symlink() {
   commit other >/dev/null
   index_add 120000 "$(blob 'other.md')" specs/GAPS.md
   HEAD=$(commit_index head)
-  gap_case "[H4] GAPS.md that is a symlink fails" 1 'not a regular file'
+  gap_run "a GAPS.md that is a symlink fails"
+  rc_is 1
+  findings_are 'finding: specs/GAPS.md is not a regular file (mode 120000); the gate cannot read it'
+  end_case
 }
 t_gap_read_error() {
   mkgates; gaps_repo "\n## $(gap_id 06)\nStatus: open\nQuestion: Which byte order?\n"
   drop_object "$(git -C "$R" rev-parse "$HEAD:specs/GAPS.md")"
-  gap_case "[H4] unreadable GAPS.md is a read error, not 'file absent'" 2
+  gap_run "an unreadable GAPS.md is a read error, not 'file absent'"
+  rc_is 2
+  has_match '^gap-gate: cannot read specs/GAPS\.md \(git cat-file status [1-9][0-9]*\)$'
+  end_case
 }
 t_gap_utf16() {
   mkgates; base_repo
   mkdir -p "$R/specs"
   printf '## %s\nStatus: open\nQuestion: Which byte order?\n' "$(gap_id 07)" | iconv -f UTF-8 -t UTF-16LE >"$R/specs/GAPS.md"
   HEAD=$(commit head)
-  gap_case "[H4] UTF-16 GAPS.md fails" 1 'not UTF-8'
+  gap_run "a UTF-16 GAPS.md fails"
+  rc_is 1
+  findings_are 'finding: specs/GAPS.md is not UTF-8 text without NUL bytes; the gate cannot read it'
+  end_case
 }
 t_gap_marker() {
   mkgates; base_repo
@@ -296,25 +451,100 @@ t_gap_marker() {
   git -C "$R" add -A
   index_add 100644 "$(blob "// $(gap_id 09)\n")" $'src/x\n::warning::injected.rs'
   HEAD=$(commit_index head)
-  gap_case "markers outside specs/ fail and odd names are escaped" 1 'marker outside specs/: src/a.rs:2:'
+  gap_run "markers outside specs/ fail, each reported, odd names escaped"
+  rc_is 1
+  findings_are \
+    "finding: GAP marker outside specs/: src/a.rs:2: $(gap_id 08)" \
+    "finding: GAP marker outside specs/: src/x\\x0A::warning::injected.rs:1: $(gap_id 09)"
+  end_case
+}
+
+# ---------------------------------------------------------------- lock-delta
+
+SRC='registry+https://github.com/rust-lang/crates.io-index'
+pkg() { printf '[[package]]\nname = "%s"\nversion = "%s"\nsource = "%s"\n\n' "$1" "$2" "$SRC"; }
+lock_run() { begin "lock-delta: $1"; run "$G/lock-delta.sh" "$BASE" "$HEAD"; }
+rows_are() {
+  local want got
+  if [ "$#" -eq 0 ]; then want=''; else want=$(printf '%s\n' "$@"); fi
+  got=$(printf '%s\n' "$OUT" | grep -E '^\| (added|removed|changed) \|' || true)
+  [ "$got" = "$want" ] || why "table rows differ from the $# expected"
+}
+lock_repo() { # <head lockfile text>
+  base_repo
+  put Cargo.lock "version = 3\n\n$(pkg itoa 1.0.0)\n$(pkg t 0.1.0)\n"
+  BASE=$(commit base2)
+  put Cargo.lock "$1"
+  HEAD=$(commit head)
+}
+
+t_lock_changed() {
+  mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n$(pkg t 0.2.0)\n$(pkg u 1.0.0)\n"
+  lock_run "a version change and an added crate are listed"
+  rc_is 0
+  rows_are "| added | u | - | 1.0.0 | $SRC |" "| changed | t | 0.1.0 | 0.2.0 | $SRC |"
+  end_case
+}
+t_lock_absent() {
+  mkgates; base_repo
+  put src/a.rs 'pub fn a() -> u8 {\n    2\n}\n'
+  HEAD=$(commit head)
+  lock_run "no lockfile in either commit is an empty list, not an error"
+  rc_is 0
+  has_line 'No crate added, removed or changed.'
+  end_case
+}
+t_lock_read_error() {
+  mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n$(pkg t 0.2.0)\n"
+  drop_object "$(git -C "$R" rev-parse "$HEAD:Cargo.lock")"
+  lock_run "[R2-H03] an unreadable lockfile is an error, not 'no lockfile'"
+  rc_is 2
+  has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}"
+  lacks_match '^\| removed \|'
+  end_case
+}
+t_lock_not_file() {
+  mkgates; base_repo
+  put Cargo.lock/x 'not a lockfile\n'
+  HEAD=$(commit head)
+  lock_run "[R2-H03] a lockfile path that is a directory is an error"
+  rc_is 2
+  has_match "^lock-delta: Cargo.lock at ${HEAD:0:12} is not a regular file \(040000 tree [0-9a-f]+\)$"
+  end_case
+}
+t_lock_malformed() {
+  mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n[[package]]\nname = \"t\"\nsource = \"$SRC\"\n"
+  lock_run "[R2-H03] a package entry without a version is an error"
+  rc_is 2
+  has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}: line 7: [[package]] entry without a name or version line"
+  end_case
+}
+t_lock_unquoted() {
+  mkgates; lock_repo "version = 3\n\n$(pkg itoa 1.0.0)\n[[package]]\nname = \"t\"\nversion = 0.2.0\n"
+  lock_run "[R2-H03] a version line not in cargo's form is an error"
+  rc_is 2
+  has_line "lock-delta: cannot read Cargo.lock at ${HEAD:0:12}: line 9: unexpected form of a name, version or source line"
+  end_case
 }
 
 # ---------------------------------------------------------------- prepare-tree
 
-prep_case() { # <name> <exit status> <pattern>
-  run "$G/prepare-tree.sh" "$HEAD" pr
-  expect "prepare-tree: $1" "$2" "${3-}"
-}
+prep_run() { begin "prepare-tree: $1"; run "$G/prepare-tree.sh" "$HEAD" pr; }
 t_prep_config() {
   mkgates; base_repo
   put .cargo/config.toml '[build]\nrustc = "x"\n'
   put rust-toolchain.toml '[toolchain]\nchannel = "1.0.0"\n'
   put crates/x/deny.toml '[licenses]\n'
   HEAD=$(commit head)
-  prep_case "tool configuration is removed" 0 'removed: pr/\.cargo'
-  if [ "$RC" = 0 ] && { [ -e "$R/pr/.cargo" ] || [ -e "$R/pr/rust-toolchain.toml" ] || [ -e "$R/pr/crates/x/deny.toml" ]; }; then
-    failed=$((failed + 1)); printf 'FAILED  prepare-tree: tool configuration is still on disk\n'
-  fi
+  prep_run "tool configuration is removed from disk"
+  rc_is 0
+  has_line '  removed: pr/.cargo'
+  has_line '  removed: pr/rust-toolchain.toml'
+  has_line '  removed: pr/crates/x/deny.toml'
+  { [ -e "$R/pr/.cargo" ] || [ -e "$R/pr/rust-toolchain.toml" ] || [ -e "$R/pr/crates/x/deny.toml" ]; } &&
+    why "tool configuration is still on disk"
+  [ -f "$R/pr/src/a.rs" ] || why "the tree was not written"
+  end_case
 }
 t_prep_symlink_cargo() {
   mkgates; base_repo
@@ -322,92 +552,130 @@ t_prep_symlink_cargo() {
   commit cfg >/dev/null
   index_add 120000 "$(blob 'cfg')" .cargo
   HEAD=$(commit_index head)
-  prep_case "[M1] a symlinked .cargo is rejected from the raw tree" 1 'rejected: symlink.*\.cargo'
-  [ ! -e "$R/pr" ] || { failed=$((failed + 1)); printf 'FAILED  prepare-tree: the tree was written before the symlink was rejected\n'; }
+  prep_run "a symlinked .cargo is rejected from the raw tree, before anything is written"
+  rc_is 1
+  has_line 'prepare-tree: rejected: symlink in the pull request tree: .cargo'
+  [ ! -e "$R/pr" ] || why "the tree was written before the symlink was rejected"
+  end_case
 }
 t_prep_gitlink() {
   mkgates; base_repo
   index_add 160000 "$BASE" vendored-sub
   HEAD=$(commit_index head)
-  prep_case "[M1] a gitlink (submodule) is rejected" 1 'rejected: gitlink'
+  prep_run "a gitlink (submodule) is rejected"
+  rc_is 1
+  has_line 'prepare-tree: rejected: gitlink (submodule) in the pull request tree: vendored-sub'
+  end_case
 }
-t_prep_symlink_allowed() {
-  [ "$linux" = 1 ] || { skip "prepare-tree: [linux] allowed symlinks inside and outside the tree" "needs real symlinks"; return; }
-  mkgates 'allow-symlink docs/readme' 'allow-symlink docs/out'
+t_prep_symlink_inside() {
+  [ "$linux" = 1 ] || { skip "prepare-tree: [linux] an allowed symlink inside the tree is kept" "needs real symlinks"; return; }
+  mkgates 'allow-symlink docs/readme'
   base_repo
   mkdir -p "$R/docs"; ln -s ../README.md "$R/docs/readme"
   HEAD=$(commit head)
-  prep_case "[linux] an allowed symlink inside the tree is kept" 0 'ready at'
+  prep_run "[linux] an allowed symlink inside the tree is kept"
+  rc_is 0
+  has_line "prepare-tree: $HEAD is ready at pr"
+  [ -L "$R/pr/docs/readme" ] || why "pr/docs/readme is not a symlink"
+  [ "$(readlink "$R/pr/docs/readme")" = ../README.md ] || why "pr/docs/readme does not point at ../README.md"
+  end_case
+}
+t_prep_symlink_outside() {
+  [ "$linux" = 1 ] || { skip "prepare-tree: [linux] an allowed symlink that leaves the tree is rejected" "needs real symlinks"; return; }
+  mkgates 'allow-symlink docs/out'
   base_repo
   mkdir -p "$R/docs"; ln -s ../../../../../../../etc "$R/docs/out"
   HEAD=$(commit head)
-  prep_case "[linux] an allowed symlink that leaves the tree is rejected" 1 'resolves outside the tree'
+  prep_run "[linux] an allowed symlink that leaves the tree is rejected"
+  rc_is 1
+  has_line 'prepare-tree: rejected: allowed symlink docs/out resolves outside the tree'
+  end_case
 }
 t_prep_symlink_cargo_linux() {
-  [ "$linux" = 1 ] || { skip "prepare-tree: [linux] symlinked .cargo on disk" "needs real symlinks"; return; }
+  [ "$linux" = 1 ] || { skip "prepare-tree: [linux] symlinked .cargo directories committed from disk" "needs real symlinks"; return; }
   mkgates; base_repo
   put cfg/config.toml '[build]\nrustc = "x"\n'
   ln -s cfg "$R/.cargo"
   mkdir -p "$R/crates/y"; ln -s ../../cfg "$R/crates/y/.cargo"
   HEAD=$(commit head)
-  prep_case "[linux][M1] symlinked .cargo directories committed from disk are rejected" 1 'rejected: symlink.*crates/y/\.cargo'
+  prep_run "[linux] symlinked .cargo directories committed from disk are rejected"
+  rc_is 1
+  has_line 'prepare-tree: rejected: symlink in the pull request tree: .cargo'
+  has_line 'prepare-tree: rejected: symlink in the pull request tree: crates/y/.cargo'
+  end_case
 }
 
 # ---------------------------------------------------------------- workspace check
 
-# Runs what the dependency job runs before cargo-deny. Where the gate copy has
-# no workspace-check.sh (the old gate), the old job ran diff-scan's layout
-# rules and prepare-tree only.
-deps_case() { # <name> <exit status> <pattern>
-  local all=''
-  run "$G/diff-scan.sh" "$BASE" "$HEAD"; all=$OUT
-  if [ "$RC" = 0 ]; then run "$G/prepare-tree.sh" "$HEAD" pr; all="$all"$'\n'"$OUT"; fi
-  if [ "$RC" = 0 ] && [ -x "$G/workspace-check.sh" ]; then run "$G/workspace-check.sh" pr; all="$all"$'\n'"$OUT"; fi
-  OUT=$all
-  expect "dependency job: $1" "$2" "${3-}"
+# Runs what cleanroom-deps runs before cargo-deny, in the workflow's order
+# (checked by t_workflow_order): prepare-tree.sh, then workspace-check.sh.
+deps_run() {
+  begin "dependency job: $1"
+  run "$G/prepare-tree.sh" "$HEAD" pr
+  if [ "$RC" != 0 ]; then why "prepare-tree exited $RC"; return; fi
+  printf '%s\n' "$OUT" | grep -Fxq "prepare-tree: $HEAD is ready at pr" || why "prepare-tree did not report the tree ready"
+  run "$G/workspace-check.sh" pr
+  has_match '^workspace-check: cargo [0-9]+\.[0-9]+\.[0-9]+'
 }
-ws_repo() { # <members line> <extra crate dir or ''>
+ws_repo() { # <members line> <extra crate dir or ''> [<manifest of the extra crate>]
   base_repo
   put Cargo.toml "[workspace]\n$1\nresolver = \"2\"\n"
   put crates/a/Cargo.toml '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n'
   put crates/a/src/lib.rs '//! a\n'
   BASE=$(commit base2)
   if [ -n "$2" ]; then
-    put "$2/Cargo.toml" "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nanything = \"*\"\n"
+    put "$2/Cargo.toml" "${3:-[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nanything = \"*\"\n}"
     put "$2/src/lib.rs" '//! b\n'
   else
     put crates/a/src/lib.rs '//! a, changed\n'
   fi
   HEAD=$(commit head)
 }
+ws_cases=(t_ws_ok t_ws_nonmember t_ws_excluded t_ws_nested t_ws_description)
 t_ws_ok() {
-  [ "$have_cargo" = 1 ] || { skip "dependency job: workspace cases" "needs cargo and jq"; return; }
   mkgates; ws_repo 'members = ["crates/*"]' crates/b
-  deps_case "every Cargo.toml is a workspace member" 0 'passed'
+  deps_run "every Cargo.toml is a workspace member"
+  rc_is 0; findings_are
+  has_line 'workspace-check: 3 Cargo.toml file(s) in the tree, 2 workspace member(s) under .'
+  has_line 'workspace-check: passed'
+  end_case
 }
 t_ws_nonmember() {
-  [ "$have_cargo" = 1 ] || return
   mkgates; ws_repo 'members = ["crates/*"]' tools/b
-  deps_case "[H5] a Cargo.toml outside the workspace members fails" 1 '\[workspace-member\] "tools/b/Cargo.toml"'
+  deps_run "a Cargo.toml outside the workspace members fails"
+  rc_is 1
+  findings_are 'finding: [workspace-member] "tools/b/Cargo.toml" is not a member of the checked workspace; its dependencies would not be checked'
+  end_case
 }
 t_ws_excluded() {
-  [ "$have_cargo" = 1 ] || return
   mkgates; ws_repo $'members = ["crates/*"]\nexclude = ["crates/b"]' crates/b
-  deps_case "[H5] an excluded crate fails" 1 '\[workspace-member\] "crates/b/Cargo.toml"'
+  deps_run "an excluded crate fails"
+  rc_is 1
+  findings_are 'finding: [workspace-member] "crates/b/Cargo.toml" is not a member of the checked workspace; its dependencies would not be checked'
+  end_case
+}
+t_ws_nested() {
+  mkgates; ws_repo 'members = ["crates/*"]' crates/y '[package]\nname = "y"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n'
+  deps_run "a member with its own [workspace] table fails in cargo"
+  rc_is 1
+  has_line 'workspace-check: cargo metadata failed on the pull request tree:'
+  has_match '^  \| error: multiple workspace roots found in the same workspace:'
+  has_line '::error title=cleanroom workspace::cargo could not read the workspace; see the job log'
+  end_case
+}
+t_ws_description() {
+  mkgates; ws_repo 'members = ["crates/*"]' crates/d '[package]\nname = "d"\nversion = "0.1.0"\nedition = "2021"\ndescription = """\nShows a manifest with\n[workspace]\nin its text.\n"""\n'
+  deps_run "[R2-M1] a member whose multi-line description mentions [workspace] passes"
+  rc_is 0; findings_are
+  has_line 'workspace-check: passed'
+  end_case
 }
 
 # ---------------------------------------------------------------- fetch-pr
 
-# Where the gate copy has no fetch-pr.sh (the old gate), run what the old
-# workflow ran: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
-fetch_case() { # <name> <exit status> <pattern> ; args in FETCH_ARGS
-  if [ -x "$G/fetch-pr.sh" ]; then
-    run "$G/fetch-pr.sh" "${FETCH_ARGS[@]}"
-  else
-    run git fetch -q --no-tags origin "+refs/pull/${FETCH_ARGS[0]}/head:refs/remotes/pr/head"
-  fi
-  expect "fetch-pr: $1" "$2" "${3-}"
-}
+fetch_run() { begin "fetch-pr: $1"; run "$G/fetch-pr.sh" "${FETCH_ARGS[@]}"; }
+# origin: main at BASE, refs/pull/1/head at EVENT_HEAD (a branch from BASE).
+# R: a clone of origin with <checkout> (default BASE) checked out.
 fetch_repos() {
   base_repo
   ORIGIN=$R
@@ -417,47 +685,96 @@ fetch_repos() {
   git -C "$ORIGIN" update-ref refs/pull/1/head "$EVENT_HEAD"
   git -C "$ORIGIN" switch -q main
   R="$tmp/clone$nrepo"
-  git clone -q "$ORIGIN" "$R"
+  git clone -q "file://$ORIGIN" "$R"
   git -C "$R" checkout -q --detach "$BASE"
 }
 t_fetch_match() {
   mkgates; fetch_repos
   FETCH_ARGS=(1 "$BASE" "$EVENT_HEAD")
-  fetch_case "[H2] head matching the event passes" 0
+  fetch_run "a head that matches the event and contains the base passes"
+  rc_is 0
+  has_line "fetch-pr: base $BASE is checked out; head $EVENT_HEAD is fetched, matches the event and contains the base"
+  end_case
+}
+t_fetch_shallow() {
+  mkgates; fetch_repos
+  FETCH_ARGS=(1 "$BASE" "$EVENT_HEAD" 1)
+  fetch_run "with a depth, the head is bound and ancestry is left to the full-history job"
+  rc_is 0
+  has_line "fetch-pr: base $BASE is checked out; head $EVENT_HEAD is fetched, matches the event (shallow fetch: ancestry is checked by the job that fetches full history)"
+  end_case
 }
 t_fetch_moved() {
   mkgates; fetch_repos
   git -C "$ORIGIN" switch -q topic
   local saved=$R; R=$ORIGIN
   put src/a.rs 'pub fn a() -> u8 {\n    6\n}\n'
-  git -C "$ORIGIN" update-ref refs/pull/1/head "$(commit head2)"
+  local moved; moved=$(commit head2)
+  git -C "$ORIGIN" update-ref refs/pull/1/head "$moved"
   R=$saved
   FETCH_ARGS=(1 "$BASE" "$EVENT_HEAD")
-  fetch_case "[H2] head that moved after the event fails" 1 'not the event.s head commit'
+  fetch_run "a head that moved after the event fails"
+  rc_is 1
+  has_line "fetch-pr: refs/pull/1/head is $moved, not the event's head commit $EVENT_HEAD; the pull request changed after this run was triggered"
+  end_case
 }
 t_fetch_wrong_base() {
   mkgates; fetch_repos
   git -C "$R" fetch -q origin "+refs/pull/1/head:refs/remotes/pr/head"
   git -C "$R" checkout -q --detach refs/remotes/pr/head
   FETCH_ARGS=(1 "$BASE" "$EVENT_HEAD")
-  fetch_case "[H2] checkout that is not the event's base commit fails" 1 'not the event.s base commit'
+  fetch_run "a checkout that is not the base commit fails"
+  rc_is 1
+  has_line "fetch-pr: the checked-out commit $EVENT_HEAD is not the base commit $BASE"
+  end_case
+}
+t_fetch_not_ancestor() {
+  mkgates; fetch_repos
+  # main moves ahead after the branch was made; the workflow runs from the new main.
+  local saved=$R; R=$ORIGIN
+  put README.md 'fixture, moved on\n'
+  local main2; main2=$(commit main2)
+  R=$saved
+  git -C "$R" fetch -q origin main
+  git -C "$R" checkout -q --detach "$main2"
+  FETCH_ARGS=(1 "$main2" "$EVENT_HEAD")
+  fetch_run "[H2] a head that does not contain the base commit fails"
+  rc_is 1
+  has_line "fetch-pr: head $EVENT_HEAD does not contain the base commit $main2; update the branch with the current base"
+  end_case
 }
 
-# ---------------------------------------------------------------- copies
+# ---------------------------------------------------------------- this repository
 
 t_copies() {
   [ "$own_gates" = 1 ] || return
-  local f ok=1
+  local f
+  begin "copies: installed gate files match their sources"
   for f in diff-scan.sh gap-gate.sh fetch-pr.sh policy.txt; do
-    cmp -s "$here/gates/$f" "$here/.github/cleanroom/$f" || { ok=0; printf 'FAILED  copies: gates/%s differs from .github/cleanroom/%s\n' "$f" "$f"; }
+    cmp -s "$here/gates/$f" "$here/.github/cleanroom/$f" || why "gates/$f differs from .github/cleanroom/$f"
   done
   for f in lock-delta.sh prepare-tree.sh workspace-check.sh; do
-    cmp -s "$here/packs/rust/$f" "$here/.github/cleanroom/$f" || { ok=0; printf 'FAILED  copies: packs/rust/%s differs from .github/cleanroom/%s\n' "$f" "$f"; }
+    cmp -s "$here/packs/rust/$f" "$here/.github/cleanroom/$f" || why "packs/rust/$f differs from .github/cleanroom/$f"
   done
-  local n
-  n=$(diff "$here/packs/rust/cleanroom-gate.yml" "$here/.github/workflows/cleanroom-gate.yml" | grep -c '^>')
-  [ "$n" = 2 ] || { ok=0; printf 'FAILED  copies: the installed workflow differs from the pack in %s lines, want 2\n' "$n"; }
-  if [ "$ok" = 1 ]; then passed=$((passed + 1)); printf 'ok      copies: installed gate files match their sources\n'; else failed=$((failed + 1)); fi
+  # The installed workflow is the pack's with exactly two lines replaced.
+  awk '
+    NR == 1 { print "# cleanroom-ai: this repository'"'"'s installed copy of packs/rust/cleanroom-gate.yml."; next }
+    /^  CLEANROOM_CARGO_ROOT: / { print "  CLEANROOM_CARGO_ROOT: packs/rust/fixture  # this repo is not a Rust project; the gate checks the fixture workspace"; next }
+    { print }' "$here/packs/rust/cleanroom-gate.yml" >"$tmp/want.yml"
+  cmp -s "$tmp/want.yml" "$here/.github/workflows/cleanroom-gate.yml" ||
+    why "the installed workflow differs from the pack in more than the first line and CLEANROOM_CARGO_ROOT"
+  OUT=''
+  end_case
+}
+t_workflow_order() {
+  [ "$own_gates" = 1 ] || return
+  begin "workflow: each job runs the gate scripts in the order these tests use"
+  local got want
+  got=$(grep -oE '\.github/cleanroom/[a-z-]+\.sh' "$here/packs/rust/cleanroom-gate.yml" | tr '\n' ' ')
+  want='.github/cleanroom/fetch-pr.sh .github/cleanroom/diff-scan.sh .github/cleanroom/gap-gate.sh .github/cleanroom/lock-delta.sh .github/cleanroom/fetch-pr.sh .github/cleanroom/prepare-tree.sh .github/cleanroom/workspace-check.sh '
+  [ "$got" = "$want" ] || why "scripts in workflow order: $got"
+  OUT=''
+  end_case
 }
 
 # ---------------------------------------------------------------- run
@@ -465,6 +782,9 @@ t_copies() {
 printf 'gate tests: scripts from %s\n' "$gates_src"
 for t in $(declare -F | awk '$3 ~ /^t_/ { print $3 }'); do
   case "$t" in *"${GATE_TESTS-}"*) ;; *) continue ;; esac # GATE_TESTS=<part of a case name> runs a subset
+  case " ${ws_cases[*]} " in
+    *" $t "*) if [ "$have_cargo" != 1 ]; then skip "dependency job: $t" "needs cargo and jq"; continue; fi ;;
+  esac
   "$t"
 done
 printf '\n%s passed, %s failed, %s skipped\n' "$passed" "$failed" "$skipped"

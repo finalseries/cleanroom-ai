@@ -27,8 +27,8 @@ An adopting Rust repository ends up with five things. No sync tool, no hashes:
    plus the repository settings in [`docs/INSTALL.md`](docs/INSTALL.md).
 
 The gate runs on `pull_request_target`, so the workflow comes from the default branch. Both jobs check out
-the event's base commit and check the event's head commit, so the scripts and policy never come from the
-pull request. It reports two required checks, `cleanroom-diff` and `cleanroom-deps`.
+the commit the workflow came from and check the event's head commit, so the scripts and policy never come
+from the pull request. It reports two required checks, `cleanroom-diff` and `cleanroom-deps`.
 [`docs/INSTALL.md`](docs/INSTALL.md) has the steps and the settings checklist.
 
 On this repository, required code-owner review is currently off, so a change to the gate itself can merge
@@ -50,7 +50,8 @@ once both checks pass. [`LIMITS.md`](LIMITS.md#this-repositorys-settings) has th
   policy file. The Rust pack runs it through
   [cargo-deny-action](https://github.com/EmbarkStudios/cargo-deny-action).
 - **[SPDX](https://spdx.dev/) and [REUSE](https://reuse.software/)** define machine-readable license and
-  copyright tags in source files. The diff gate reads those tags in added lines.
+  copyright tags in source files. The diff gate reads those tags in every file a pull request adds or
+  changes.
 - **[ScanCode Toolkit](https://github.com/aboutcode-org/scancode-toolkit)** detects licenses and copyrights
   across a whole codebase. It is far broader than the line patterns the diff gate uses; run it if you need
   a full audit.
