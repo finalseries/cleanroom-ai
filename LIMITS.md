@@ -127,3 +127,51 @@ Pull requests opened against the gate on GitHub, each closed unmerged:
 
 In each run, both jobs logged the event's base commit as checked out and the fetched head as matching the
 event.
+
+## Round-2 fixes, checked on 2026-12-03
+
+The diff gate now scans every file a pull request adds or changes in full and compares each SPDX tag's
+value with the `spdx` lines of `policy.txt` as exact strings; it no longer parses patches or license
+expressions. `lock-delta.sh` fails on a lockfile it cannot read. Both jobs check out the commit the workflow
+came from, and `cleanroom-diff` requires the head to contain it. Both cargo steps use Rust 1.85.0
+([#23](https://github.com/finalseries/cleanroom-ai/pull/23)).
+
+`tests/gates.sh` passed all 52 cases on Ubuntu. Against the scripts as they were before these fixes it
+failed 25 and passed 25; among the failures, a lower-case operator, a disallowed line on an untouched line
+of a changed file, an unreadable or malformed lockfile, and a head that does not contain the base were all
+accepted with exit status 0 ([#29](https://github.com/finalseries/cleanroom-ai/pull/29)).
+
+Pull requests opened against the gate on GitHub, each closed unmerged:
+
+| Pull request | Change | Result (job log) |
+|---|---|---|
+| [#24](https://github.com/finalseries/cleanroom-ai/pull/24) | SPDX tag with the value `MIT or Apache-2.0` | `cleanroom-diff` failed: `[spdx]` "value is not exactly an expression policy.txt allows" |
+| [#25](https://github.com/finalseries/cleanroom-ai/pull/25) | SPDX tag with a value off the policy | `cleanroom-diff` failed: `[spdx]`, same message, quoting the value |
+| [#26](https://github.com/finalseries/cleanroom-ai/pull/26) | `Cargo.lock` package entry without a `version` line | `cleanroom-diff` failed in `lock-delta`: "entry without a name or version line"; `cleanroom-deps` also failed, in cargo-deny: cargo could not parse the lockfile |
+| [#27](https://github.com/finalseries/cleanroom-ai/pull/27) | a clean change | both checks passed; then see below |
+| [#28](https://github.com/finalseries/cleanroom-ai/pull/28) | a file whose last line has no newline | both checks passed; then see below |
+
+The "up to date" rule, after `main` moved ([#30](https://github.com/finalseries/cleanroom-ai/pull/30)
+merged while #27 was green): GitHub listed #27 as behind, and a squash merge of its old head through the
+API was refused with "Repository rule violations found. 2 of 2 required status checks are expected."
+After "Update branch", both jobs logged the new `main` as the workflow commit, the same value as the
+event's `pull_request.base.sha`, and the new head, and both passed.
+
+The event's base and the workflow commit can differ. #28 was closed and reopened after `main` moved,
+without updating its branch. The event's `pull_request.base.sha` was the old `main`; the workflow commit
+was the new one. `cleanroom-diff` checked out the workflow commit and failed: the head did not contain it.
+
+Before this repository had an Actions event policy, the `cleanroom` run for #23 ended with
+`startup_failure` and no jobs, and neither required check appeared; see `docs/INSTALL.md`.
+
+Still open after round 2:
+
+- Code-owner approval (see "This repository's settings").
+- `workspace-check.sh` reads workspace members only (`cargo metadata --no-deps`), and cargo-deny runs in a
+  container that sees the whole job directory, so the two steps do not share one path boundary for path
+  dependencies and `[patch]` overrides. Giving them one would mean running cargo-deny outside the action.
+- A pull request where the real `cleanroom-diff` or `cleanroom-deps` job is never created is not tested
+  against an impostor check of the same name.
+- The gap gate searches the head tree for markers as bytes; files in other text encodings are not decoded.
+- The cargo-deny archive the action downloads is not checked against a hash (see above).
+- `lock-delta.sh` reads three line types of `Cargo.lock`, not TOML.
