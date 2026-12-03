@@ -41,6 +41,9 @@ Read back from the GitHub API on 2026-12-03, after the round-1 fixes:
 - Required checks `cleanroom-diff` and `cleanroom-deps`, source GitHub Actions; branches must be up to
   date before merging.
 - Force pushes blocked. Repository setting: squash merging only.
+- Actions event policy "cleanroom gate: allow pull_request_target" (added 2026-12-03; before that the
+  repository had no Actions policy): active, workflow path `.github/workflows/cleanroom-gate.yml` only,
+  allowed events `pull_request_target` only.
 
 Code-owner review stays off until a separate non-owner account exists to push the agent's work: with the
 only code owner as the author, turning it on would block every pull request (see `docs/INSTALL.md`,

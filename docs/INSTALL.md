@@ -14,6 +14,21 @@ less than its name suggests.
   that workspace.
 - The runner is `ubuntu-latest`. The scripts need bash, git, a POSIX awk and iconv; `workspace-check.sh`
   also needs rustup, cargo and jq. The `ubuntu-latest` image had all of them on 2026-12-03.
+- **Public repositories: an Actions event policy must allow `pull_request_target` for the gate's
+  workflow.** GitHub's changelog of 2026-12-02 says that from that day GitHub Actions blocks
+  `pull_request_target` workflows by default in affected public repositories (on GitHub Free, Team and
+  Enterprise Cloud); private and internal repositories are not affected. GitHub's documentation says the
+  default applies to public repositories that do not already have an applicable Actions event policy,
+  and that policies can be scoped to specific workflow paths. Set it up in section 3 before the first
+  pull request.
+
+  What a blocked run looked like here: on 2026-12-03, before this repository had a policy, the
+  `cleanroom` workflow run for a new pull request ended with the conclusion `startup_failure` and no
+  jobs. Neither `cleanroom-diff` nor `cleanroom-deps` was reported on the pull request, and GitHub
+  showed the pull request as blocked (`mergeStateStatus` `BLOCKED`). Its only other check had passed and
+  the ruleset requires no approval, so the missing required checks are the likely reason; no merge was
+  attempted, so that the required checks alone held it is not verified. After the policy was added,
+  closing and reopening the pull request started the gate, and both checks appeared.
 
 ## 1. Copy five things
 
@@ -66,14 +81,34 @@ workspace cases also need cargo and jq).
 
 `pull_request_target` runs the workflow from the default branch, so the workflow, the scripts,
 `.gitattributes`, `deny.toml` and `CODEOWNERS` go to `main` in one commit **before** the ruleset is
-switched on. The first pull request after that exercises them. Until the workflow is on `main`, pull
-requests run no gate.
+switched on. On a public repository, add the Actions event policy (section 3) next. The first pull
+request after that exercises them. Until the workflow is on `main`, and on a public repository until
+the policy allows it, pull requests run no gate.
 
 That first commit must not contain a `GAP-<nn>` marker outside `specs/` or an open entry in
 `specs/GAPS.md`. The gap gate reads the whole tree of every pull request, not only its diff, so a marker
 already on `main` fails every pull request until a pull request removes it.
 
 ## 3. Repository settings checklist
+
+Actions event policy, public repositories (Settings, Actions, Policies; or the REST endpoint
+`POST /repos/{owner}/{repo}/actions/policies`):
+
+- [ ] Enforcement active; workflow paths: include `.github/workflows/cleanroom-gate.yml` only; one event
+  rule whose allowed events are `pull_request_target` only. This repository's policy, as created through
+  the REST API:
+
+  ```json
+  {
+    "name": "cleanroom gate: allow pull_request_target",
+    "enforcement": "active",
+    "conditions": { "workflow_path": { "include": [".github/workflows/cleanroom-gate.yml"], "exclude": [] } },
+    "rules": [ { "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target"] } } ]
+  }
+  ```
+
+- [ ] Then open a clean pull request as the identity the agent will use, and check that both
+  `cleanroom-diff` and `cleanroom-deps` appear on it and pass. Installation is not done before that.
 
 Ruleset on `main` (Settings, Rules, Rulesets):
 

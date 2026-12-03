@@ -28,8 +28,9 @@ An adopting Rust repository ends up with five things. No sync tool, no hashes:
 
 The gate runs on `pull_request_target`, so the workflow comes from the default branch. Both jobs check out
 the commit the workflow came from and check the event's head commit, so the scripts and policy never come
-from the pull request. It reports two required checks, `cleanroom-diff` and `cleanroom-deps`.
-[`docs/INSTALL.md`](docs/INSTALL.md) has the steps and the settings checklist.
+from the pull request. It reports two required checks, `cleanroom-diff` and `cleanroom-deps`. On a public
+repository, GitHub blocks `pull_request_target` by default since 2026-12-02, so an Actions event policy
+must allow it for the gate's workflow. [`docs/INSTALL.md`](docs/INSTALL.md) has the steps and the settings checklist.
 
 On this repository, required code-owner review is currently off, so a change to the gate itself can merge
 once both checks pass. [`LIMITS.md`](LIMITS.md#this-repositorys-settings) has the current settings.
