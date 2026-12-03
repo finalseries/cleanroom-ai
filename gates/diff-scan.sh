@@ -44,8 +44,9 @@
 # How copyright notices are found. A line holds one when it has:
 #   - SPDX-FileCopyrightText or SPDX-SnippetCopyrightText (any letter case),
 #     optional blanks and a colon, anywhere on the line; or
-#   - at its start, after blanks, comment markers (any run of / * # ; % !,
-#     two or more -, <!--, {#, {-, (*) and HTML start tags such as <footer>:
+#   - at its start, after blanks, comment markers (any run of / * # ; % !
+#     and backticks, two or more -, <!--, {#, {-, (*) and HTML start tags
+#     such as <footer>:
 #     the word Copyright or COPYRIGHT (an s may follow) and then a blank, a
 #     colon, (c), the copyright sign or a digit; or the copyright sign. No
 #     year is needed. Not applied in the license files policy.txt names,
@@ -53,7 +54,9 @@
 #   - anywhere on the line, in any letter case: copyright followed by (c),
 #     the copyright sign or a digit; the copyright sign followed by a digit;
 #     (c) followed by a four-digit year.
-# The holder is the rest of the line, with the marker, (c), the copyright
+# When the notice stands inside a Markdown inline code span (an odd number of
+# backticks before it on the line), it ends at the next backtick.
+# The holder is the rest of the notice, with the marker, (c), the copyright
 # sign, four-digit years, the separators - , : ; and a leading "by" removed
 # from its front, and comment closers ( */ --> #} %} *) ), backticks, HTML
 # end tags such as </footer>, "All rights reserved" and . , ; removed from its
@@ -204,19 +207,26 @@ function check_spdx(n, line,   value, before, i) {
   if (value == "") report(n, "spdx", "SPDX license tag without a value")
   else report(n, "spdx", "SPDX license tag value is not exactly an expression policy.txt allows: \"" cut(value) "\"")
 }
-function check_copyright(n, line,   lc, s, prev, holder) {
+function check_copyright(n, line,   lc, s, prev, holder, at, before, i) {
   sub(/[ \t]+$/, "", line)
   lc = tolower(line)
   if (match(lc, /spdx-(file|snippet)copyrighttext[ \t]*:/)) {
+    at = RSTART
     s = substr(line, RSTART + RLENGTH)
   } else if (!licfile && match(line, LEAD) && substr(line, RLENGTH + 1) ~ /^((Copyright|COPYRIGHT)[sS]?([ \t:]|\([cC]\)|\302\251|[0-9])|\302\251)/) {
     # A notice at the start of the line; the year may be left out.
-    s = substr(line, RLENGTH + 1)
+    at = RLENGTH + 1
+    s = substr(line, at)
   } else if (match(lc, /copyright[ \t]*(\(c\)|\302\251|[0-9])/) || match(lc, /\302\251[ \t]*[0-9]/) || match(lc, /\(c\)[ \t]*[0-9][0-9][0-9][0-9]/)) {
+    at = RSTART
     s = substr(line, RSTART)
   } else {
     return
   }
+  # Inside a Markdown code span (an odd number of backticks before the
+  # notice), the notice ends at the next backtick.
+  before = substr(line, 1, at - 1)
+  if (gsub(/`/, "", before) % 2 == 1 && (i = index(s, "`")) > 0) s = substr(s, 1, i - 1)
   # Strip the marker, years and separators from the front.
   prev = ""
   while (s != prev) {
@@ -251,7 +261,7 @@ function check_license_text(n, line,   lc, i) {
 }
 BEGIN {
   # Blanks, comment markers and HTML start tags at the start of a line.
-  LEAD = "^[ \t]*(([/*#;%!]+|--+|<!--|[{][#-]|[(][*]|<[A-Za-z][^<>]*>)[ \t]*)*"
+  LEAD = "^[ \t]*(([/*#;%!`]+|--+|<!--|[{][#-]|[(][*]|<[A-Za-z][^<>]*>)[ \t]*)*"
   while ((getline l < spdx_file) > 0) SPDX[l] = 1
   while ((getline l < holder_file) > 0) { gsub(/[ \t]+/, " ", l); HOLDER[l] = 1 }
   # Distinctive phrases of common license texts and headers, lowercase.
