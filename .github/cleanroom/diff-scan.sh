@@ -5,25 +5,40 @@
 #
 # <base> and <head> are commits (the workflow passes the event's SHAs).
 # Reads git objects only. Nothing from the pull request is checked out or run.
-# Policy (allowed SPDX ids, allowed holders, exceptions) comes from policy.txt
-# next to this script, that is, from the base commit.
+# Policy (allowed SPDX expressions, allowed holders, exceptions) comes from
+# policy.txt next to this script, that is, from the base commit.
 #
-# Fails on, in lines the pull request adds (merge base -> head):
-#   - an SPDX license expression that does not parse completely, or that names
-#     a license or exception id policy.txt does not allow;
+# Which files: every file the pull request adds or changes (merge base -> head,
+# as listed by git). Each one is scanned whole, as it is at <head>, not only
+# the lines the pull request touched. No patch text is read.
+#
+# Fails on, in each such file:
+#   - an SPDX license tag whose value is not exactly one of the "spdx" lines of
+#     policy.txt (see "SPDX tags" below);
 #   - a copyright line whose holder policy.txt does not allow;
-#   - well-known license text outside the license files policy.txt names;
-#   - added content that is not UTF-8 text without NUL bytes (the rules above
-#     could not read it);
-#   - new files under vendor/, third_party/ and similar directories.
+#   - well-known license text, outside the license files policy.txt names;
+#   - content that is not UTF-8 text without NUL bytes (the rules above could
+#     not read it).
+# Fails on new files under vendor/, third_party/ and similar directories.
 # Fails on the head tree:
 #   - a Cargo.lock other than <cargo root>/Cargo.lock;
-#   - a workspace table in any Cargo.toml other than <cargo root>/Cargo.toml;
 #   - a Cargo.toml outside <cargo root>, or one that is not a regular file.
 # <cargo root> is $CLEANROOM_CARGO_ROOT, default "." (the repository root).
+# Whether each Cargo.toml belongs to the checked workspace is decided by cargo,
+# in workspace-check.sh, not here.
 #
-# Fails closed: a git command that fails, or git output this script cannot
-# parse, stops the scan with exit status 2. Findings give exit status 1.
+# SPDX tags. A line holds a tag when it contains the word
+# SPDX-License-Identifier (any letter case), then optional blanks, then a
+# colon. The value is the rest of the line, with blanks at both ends removed
+# and then at most one of these closers removed from its end, with the blanks
+# before it:   */   (C-style comment)   -->   (HTML comment)   `   (Markdown
+# inline code). The value must then equal an "spdx" line of policy.txt byte for
+# byte. Nothing else is parsed: a different letter case, other spacing, extra
+# text or another closer fails. A file that must show other values (tests,
+# documentation) is listed as exempt in policy.txt.
+#
+# Fails closed: a git command that fails stops the scan with exit status 2.
+# Findings give exit status 1.
 set -euo pipefail
 export LC_ALL=C
 
@@ -76,7 +91,8 @@ if [ "$root" = . ]; then prefix=""; else prefix="$root/"; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Policy: "<key> <value>" lines; '#' starts a comment line.
+# Policy: "<key> <value>" lines; '#' starts a comment line. The value is the
+# rest of the line with blanks at both ends removed.
 spdx_file="$work/spdx"; holder_file="$work/holders"
 licfile_file="$work/license-files"; exempt_file="$work/exempt"
 : >"$spdx_file"; : >"$holder_file"; : >"$licfile_file"; : >"$exempt_file"
@@ -138,77 +154,21 @@ is_utf8_text() {
   iconv -f UTF-8 -t UTF-8 <"$1" >/dev/null 2>&1
 }
 
-# Text rules over added lines. Mode "blob": every line of the input is added.
-# Mode "patch": the input is `git diff --unified=0` of two blobs; it is parsed
-# strictly and anything unexpected is reported. Output: one
+# Text rules over every line of one file. Output: one
 # "<line>\t<rule>\t<message>" line per finding.
 # shellcheck disable=SC2016 # awk program
 rules_awk='
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function report(n, rule, msg) { printf "%d\t%s\t%s\n", n, rule, msg }
 function cut(s) { return length(s) > 160 ? substr(s, 1, 160) "..." : s }
-function is_op(t) { return t == "AND" || t == "and" || t == "OR" || t == "or" || t == "WITH" || t == "with" }
-function is_license(t) {
-  if (is_op(t)) return 0
-  if (t ~ /^[A-Za-z0-9.-]+\+?$/) return 1
-  return t ~ /^(DocumentRef-[A-Za-z0-9.-]+:)?LicenseRef-[A-Za-z0-9.-]+$/
-}
-function is_exception(t) {
-  if (is_op(t)) return 0
-  if (t ~ /^[A-Za-z0-9.-]+$/) return 1
-  return t ~ /^(DocumentRef-[A-Za-z0-9.-]+:)?AdditionRef-[A-Za-z0-9.-]+$/
-}
-# SPDX license expression grammar: WITH binds tighter than AND, AND tighter than OR.
-function p_or() {
-  if (!p_and()) return 0
-  while (TP <= NT && (T[TP] == "OR" || T[TP] == "or")) { TP++; if (!p_and()) return 0 }
-  return 1
-}
-function p_and() {
-  if (!p_atom()) return 0
-  while (TP <= NT && (T[TP] == "AND" || T[TP] == "and")) { TP++; if (!p_atom()) return 0 }
-  return 1
-}
-function p_atom(   t) {
-  if (TP > NT) return 0
-  t = T[TP]
-  if (t == "(") {
-    TP++
-    if (!p_or()) return 0
-    if (TP > NT || T[TP] != ")") return 0
-    TP++
-    return 1
-  }
-  if (!is_license(t)) return 0
-  ID[++NID] = t; TP++
-  if (TP <= NT && (T[TP] == "WITH" || T[TP] == "with")) {
-    TP++
-    if (TP > NT || !is_exception(T[TP])) return 0
-    ID[++NID] = T[TP]; TP++
-  }
-  return 1
-}
-function check_spdx(n, line,   lc, expr, s, c, i, bad) {
-  lc = tolower(line)
-  if (!match(lc, /spdx-license-identifier[ \t]*:/)) return
-  expr = trim(substr(line, RSTART + RLENGTH))
-  # Supported comment closers after the expression.
-  sub(/[ \t]*(\*\/|-->|#\}|%\}|\*\))$/, "", expr)
-  expr = trim(expr)
-  if (expr == "") { report(n, "spdx", "SPDX license expression is empty"); return }
-  NT = 0; s = expr
-  while (s != "") {
-    c = substr(s, 1, 1)
-    if (c == " " || c == "\t") { s = substr(s, 2); continue }
-    if (c == "(" || c == ")") { T[++NT] = c; s = substr(s, 2); continue }
-    if (match(s, /^[A-Za-z0-9.:+-]+/)) { T[++NT] = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1); continue }
-    report(n, "spdx", "SPDX license expression cannot be parsed: " cut(expr)); return
-  }
-  TP = 1; NID = 0
-  if (!p_or() || TP <= NT) { report(n, "spdx", "SPDX license expression cannot be parsed: " cut(expr)); return }
-  bad = ""
-  for (i = 1; i <= NID; i++) if (!(tolower(ID[i]) in SPDX)) bad = bad (bad == "" ? "" : ", ") ID[i]
-  if (bad != "") report(n, "spdx", "SPDX id not allowed by policy.txt: " bad)
+function check_spdx(n, line,   value) {
+  if (!match(tolower(line), /spdx-license-identifier[ \t]*:/)) return
+  value = trim(substr(line, RSTART + RLENGTH))
+  # The closers removed from the end of the value: */ --> and a backtick.
+  sub(/[ \t]*(\*\/|-->|`)$/, "", value)
+  if (value in SPDX) return
+  if (value == "") report(n, "spdx", "SPDX license tag without a value")
+  else report(n, "spdx", "SPDX license tag value is not exactly an expression policy.txt allows: \"" cut(value) "\"")
 }
 function check_copyright(n, line,   lc, s, prev, holder) {
   lc = tolower(line)
@@ -251,15 +211,8 @@ function check_license_text(n, line,   lc, i) {
     if (match(lc, PH[i])) { report(n, "license-text", "well-known license text outside the license files: \"" cut(substr(line, RSTART, RLENGTH)) "\""); return }
   }
 }
-function added(n, line) {
-  sub(/\r$/, "", line)
-  check_spdx(n, line)
-  check_copyright(n, line)
-  if (!licfile) check_license_text(n, line)
-}
-function bad_patch(why) { report(0, "patch", "cannot parse the patch git produced (" why "); refusing to pass it"); broken = 1; exit }
 BEGIN {
-  while ((getline l < spdx_file) > 0) SPDX[tolower(l)] = 1
+  while ((getline l < spdx_file) > 0) SPDX[l] = 1
   while ((getline l < holder_file) > 0) { gsub(/[ \t]+/, " ", l); HOLDER[l] = 1 }
   # Distinctive phrases of common license texts and headers, lowercase.
   # Bracketed letters keep this script from matching its own source.
@@ -281,67 +234,25 @@ BEGIN {
   PH[++NPH] = "common development and distribution licen[s]e"
   PH[++NPH] = "european union public licen[s]e"
   PH[++NPH] = "creative commons corporation (\\(\"creative commons\"\\) )?is not a law firm"
-  state = 0; broken = 0
 }
-mode == "blob" { added(NR, $0); next }
-# Patch mode. States: 0 before the header, 1 extended headers, 2 after ---,
-# 3 between hunks, 4 inside a hunk with old/new lines still expected.
-state == 4 && oldleft == 0 && newleft == 0 { state = 3 }
-state == 0 { if (substr($0, 1, 11) == "diff --git ") { state = 1; next } bad_patch("no diff header") }
-state == 1 {
-  if (substr($0, 1, 4) == "--- ") { state = 2; next }
-  if ($0 ~ /^index [0-9a-f]+\.\.[0-9a-f]+( [0-7]+)?$/) next
-  if ($0 ~ /^(old mode|new mode|new file mode|deleted file mode) [0-7]+$/) next
-  bad_patch("unexpected header line")
-}
-state == 2 { if (substr($0, 1, 4) == "+++ ") { state = 3; next } bad_patch("no +++ line") }
-state == 3 {
-  if ($0 !~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/) bad_patch("expected a hunk header")
-  h = $0; sub(/^@@ -/, "", h); sub(/ @@.*$/, "", h)
-  split(h, part, " ")
-  k = split(part[1], o, ","); oldleft = (k == 2) ? o[2] + 0 : 1
-  k = split(substr(part[2], 2), w, ","); newleft = (k == 2) ? w[2] + 0 : 1
-  lineno = w[1] + 0
-  state = 4
-  next
-}
-state == 4 {
-  c = substr($0, 1, 1)
-  if (c == "-") { if (oldleft == 0) bad_patch("more removed lines than the hunk header says"); oldleft--; next }
-  if (c == "+") { if (newleft == 0) bad_patch("more added lines than the hunk header says"); newleft--; added(lineno, substr($0, 2)); lineno++; next }
-  if (c == "\\") next
-  bad_patch("unexpected line inside a hunk")
-}
-END {
-  if (mode == "patch" && !broken) {
-    if (state == 0) bad_patch("empty patch")
-    else if (state != 3 && !(state == 4 && oldleft == 0 && newleft == 0)) bad_patch("patch ends early")
-  }
+{
+  line = $0
+  sub(/\r$/, "", line)
+  check_spdx(NR, line)
+  check_copyright(NR, line)
+  if (!licfile) check_license_text(NR, line)
 }'
 
-# Scan the lines one file adds. $1 path, $2 old mode, $4 old sha, $5 new sha.
-scan_content() {
-  local path=$1 omode=$2 osha=$4 nsha=$5 mode text src lic=0 out n rule msg
-  if [ "$omode" = 000000 ] || [ "$omode" = 160000 ]; then
-    mode=blob
-    src="$work/content"
-    git_to "$src" cat-file blob "$nsha"
-    text=$src
-  else
-    [ "$osha" != "$nsha" ] || return 0
-    mode=patch
-    src="$work/content"
-    git_to "$src" diff --no-color --no-ext-diff --no-textconv --text --unified=0 "$osha" "$nsha"
-    text="$work/added"
-    sed -n '/^@@/,$ s/^+//p' "$src" >"$text" || die "sed failed"
-  fi
-  if ! is_utf8_text "$text"; then
-    finding "$path" 0 encoding "added content is not UTF-8 text without NUL bytes; the gate cannot read it (list the file as exempt in policy.txt if it must be added)"
+# Scan one file whole, as stored in blob $2.
+scan_file() {
+  local path=$1 sha=$2 src="$work/content" lic=0 out="$work/rules" n rule msg
+  git_to "$src" cat-file blob "$sha"
+  if ! is_utf8_text "$src"; then
+    finding "$path" 0 encoding "file is not UTF-8 text without NUL bytes; the gate cannot read it (list the file as exempt in policy.txt if it must be added)"
     return 0
   fi
   is_license_file "$path" && lic=1
-  out="$work/rules"
-  awk -v mode="$mode" -v licfile="$lic" -v spdx_file="$spdx_file" -v holder_file="$holder_file" \
+  awk -v licfile="$lic" -v spdx_file="$spdx_file" -v holder_file="$holder_file" \
     "$rules_awk" "$src" >"$out" || die "awk failed on $(show "$path")"
   while IFS=$'\t' read -r n rule msg; do
     finding "$path" "$n" "$rule" "$msg"
@@ -350,21 +261,26 @@ scan_content() {
 
 printf 'diff-scan: base %s, merge base %s, head %s, cargo root %s\n' "$base_sha" "$mb" "$head_sha" "$(show "$root")"
 
-# 1. Files the pull request changes, NUL-separated, read only after git succeeded.
+# 1. Files the pull request adds or changes, NUL-separated, read only after
+#    git succeeded. Each record: ":<old mode> <new mode> <old sha> <new sha>
+#    <status>" then the path.
 raw="$work/raw"
-git_to "$raw" diff --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv "$mb" "$head_sha"
-printf 'diff-scan: files changed by the pull request (merge base -> head):\n'
+git_to "$raw" diff --raw -z --no-abbrev --no-renames "$mb" "$head_sha"
+printf 'diff-scan: files the pull request adds or changes, each scanned whole at head:\n'
 meta=''
 while IFS= read -r -d '' meta; do
   IFS= read -r -d '' path || die "truncated output from git diff --raw"
   if [[ ! $meta =~ ^:([0-7]{6})\ ([0-7]{6})\ ([0-9a-f]{40}|[0-9a-f]{64})\ ([0-9a-f]{40}|[0-9a-f]{64})\ ([AMDT])$ ]]; then
     die "cannot parse git diff --raw entry: $(show "$meta")"
   fi
-  omode=${BASH_REMATCH[1]} nmode=${BASH_REMATCH[2]} osha=${BASH_REMATCH[3]} nsha=${BASH_REMATCH[4]} status=${BASH_REMATCH[5]}
-  printf '  %s %s\n' "$status" "$(show "$path")"
+  nmode=${BASH_REMATCH[2]} nsha=${BASH_REMATCH[4]} status=${BASH_REMATCH[5]}
   meta=''
   [ "$status" != D ] || continue
-  is_exempt "$path" && continue
+  if is_exempt "$path"; then
+    printf '  %s %s (exempt)\n' "$status" "$(show "$path")"
+    continue
+  fi
+  printf '  %s %s\n' "$status" "$(show "$path")"
   if [ "$status" = A ]; then
     lower=${path,,}
     if [[ $lower =~ (^|/)(vendor|vendored|third[_-]?party|3rd[_-]?party)/ ]]; then
@@ -372,27 +288,14 @@ while IFS= read -r -d '' meta; do
     fi
   fi
   case "$nmode" in
-    100[0-7][0-7][0-7] | 120000) scan_content "$path" "$omode" "$nmode" "$osha" "$nsha" ;;
+    100[0-7][0-7][0-7] | 120000) scan_file "$path" "$nsha" ;;
     160000) ;; # a gitlink has no content here; prepare-tree.sh rejects it
     *) die "unexpected mode $nmode in git diff --raw" ;;
   esac
 done <"$raw"
 [ -z "$meta" ] || die "truncated output from git diff --raw"
 
-# 2. Cargo layout of the head tree.
-is_workspace_manifest() {
-  local blob="$work/manifest"
-  git_to "$blob" cat-file blob "$1"
-  tr -d '\r' <"$blob" | awk '
-    BEGIN { top = 1; found = 0 }
-    /^[ \t]*\[/ {
-      top = 0
-      if ($0 ~ /^[ \t]*\[[ \t]*"?workspace"?[ \t]*[].]/) found = 1
-      next
-    }
-    top && /^[ \t]*"?workspace"?[ \t]*[.=]/ { found = 1 }
-    END { print found ? "yes" : "no" }'
-}
+# 2. Cargo layout of the head tree, by path and mode only.
 tree="$work/tree"
 git_to "$tree" ls-tree -r -z --full-tree "$head_sha"
 rec=''
@@ -402,37 +305,23 @@ while IFS= read -r -d '' rec; do
   path=${rec#*$'\t'}
   rec=''
   [[ $emeta =~ ^([0-7]{6})\ (blob|commit)\ ([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "cannot parse git ls-tree entry: $(show "$emeta")"
-  emode=${BASH_REMATCH[1]} esha=${BASH_REMATCH[3]}
-  base=${path##*/}
-  case "$base" in Cargo.lock | Cargo.toml) ;; *) continue ;; esac
-  is_exempt "$path" && continue
-  case "$base" in
+  emode=${BASH_REMATCH[1]}
+  case "${path##*/}" in
     Cargo.lock)
+      is_exempt "$path" && continue
       if [ "$path" != "${prefix}Cargo.lock" ]; then
         finding "$path" 0 cargo-layout "Cargo.lock outside the cargo root ($root); only ${prefix}Cargo.lock is checked"
       fi
       ;;
     Cargo.toml)
+      is_exempt "$path" && continue
       case "$path" in
         "$prefix"*) ;;
-        *)
-          finding "$path" 0 cargo-layout "Cargo.toml outside the cargo root ($root); its dependencies would not be checked"
-          continue
-          ;;
+        *) finding "$path" 0 cargo-layout "Cargo.toml outside the cargo root ($root); its dependencies would not be checked"; continue ;;
       esac
       case "$emode" in
         100[0-7][0-7][0-7]) ;;
-        *)
-          finding "$path" 0 cargo-layout "Cargo.toml is not a regular file (mode $emode)"
-          continue
-          ;;
-      esac
-      [ "$path" != "${prefix}Cargo.toml" ] || continue
-      ws=$(is_workspace_manifest "$esha")
-      case "$ws" in
-        yes) finding "$path" 0 cargo-layout "workspace table in a Cargo.toml other than ${prefix}Cargo.toml" ;;
-        no) ;;
-        *) die "cannot read $(show "$path")" ;;
+        *) finding "$path" 0 cargo-layout "Cargo.toml is not a regular file (mode $emode)" ;;
       esac
       ;;
   esac
