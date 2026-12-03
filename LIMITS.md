@@ -57,8 +57,8 @@ backticks in its value and fails. The way out for such a file is an
 `exempt <path>` line in `policy.txt`, which a code owner adds; the gate then skips that file entirely.
 
 Inside a Markdown inline code span (an odd number of backticks before the tag on its line), an SPDX value
-ends at the closing backtick and the rest of the line is not read, so
-`` `SPDX-License-Identifier: MIT` and GPL-3.0-only `` passes as `MIT`.
+ends at the closing backtick and the rest of the line is not read. A source line that shows an allowed
+tag in backticks and names another license after the closing backtick therefore passes.
 
 ## Known limits of v0.1
 
