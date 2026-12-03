@@ -26,3 +26,10 @@ jobs:
           jq --version
       - name: Gate tests
         run: tests/gates.sh
+      - name: Gate tests against the scripts before the round-2 fixes (461a941)
+        run: |
+          git fetch --no-tags --depth=1 origin 461a9415dba7286457f4fc896722742e3d775aca
+          mkdir -p "$RUNNER_TEMP/old"
+          git archive 461a9415dba7286457f4fc896722742e3d775aca .github/cleanroom | tar -x -C "$RUNNER_TEMP/old"
+          tests/gates.sh "$RUNNER_TEMP/old/.github/cleanroom" | tee "$RUNNER_TEMP/old.txt" || true
+          grep -c '^FAILED' "$RUNNER_TEMP/old.txt"
