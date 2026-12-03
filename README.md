@@ -37,8 +37,10 @@ no applicable Actions event policy; existing organisation or enterprise policies
 therefore asks public repositories to add an Actions event policy that allows it for the gate's workflow.
 [`docs/INSTALL.md`](docs/INSTALL.md) has the steps and the settings checklist.
 
-On this repository, required code-owner review is currently off, so a change to the gate itself can merge
-once both checks pass. [`LIMITS.md`](LIMITS.md#this-repositorys-settings) has the current settings.
+On this repository, `main` requires a code owner's approval, and the agent pushes as a separate account
+that is not a code owner. Pull requests from that account that changed owned files passed both checks and
+then waited for the code owner. [`LIMITS.md`](LIMITS.md#this-repositorys-settings) has the current settings
+and what was not tested.
 
 | Read | For |
 |---|---|
