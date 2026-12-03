@@ -15,10 +15,11 @@
 #     submodule) is an error.
 #   - The blob is read with git cat-file. Any git failure is an error.
 #   - The content must be UTF-8 text without NUL bytes, or it is an error.
-#   - In each [[package]] table it reads the lines that start with name,
-#     version or source. Each must have the form  key = "value"  (as cargo
-#     writes it), each may appear once, and name and version are required.
-#     Anything else about these three keys is an error.
+#   - In each [[package]] table it reads the lines whose first word is name,
+#     version or source (the word followed by anything but a letter, digit,
+#     _ or -). Each must have the form  key = "value"  (as cargo writes it),
+#     each may appear once, and name and version are required. Anything else
+#     about these three keys is an error, such as a source line without "=".
 # Everything else in the file (checksums, dependency lists, other tables,
 # comments) is not read and not checked as TOML. A crate is "changed" when
 # its set of (version, source) pairs differs between the two commits.
@@ -76,7 +77,7 @@ packages() {
     { sub(/\r$/, "") }
     /^\[\[package\]\][ \t]*$/ { emit(); inpkg = 1; start = FNR; next }
     /^[ \t]*\[/ { emit(); next }
-    inpkg && /^[ \t]*(name|version|source)[ \t]*=/ {
+    inpkg && /^[ \t]*(name|version|source)([^A-Za-z0-9_-]|$)/ {
       if (!match($0, /^(name|version|source) = "[^"\\]*"$/)) fail(FNR, "unexpected form of a name, version or source line")
       key = $0; sub(/ = .*/, "", key)
       if (key in got) fail(FNR, "second " key " line in one [[package]] entry")

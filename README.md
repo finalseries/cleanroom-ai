@@ -4,6 +4,10 @@ and protected CI gates. Engineering workflow. **Not legal advice.**
 
 **Not for** reimplementing someone else's copyleft project in order to relicense it. Nothing here makes that safe.
 
+## Status
+v0.1 is a preview. An independent acceptance review did not pass it. [`LIMITS.md`](LIMITS.md#known-limits-of-v01)
+lists what is still open.
+
 ## What this does not do
 - It does not create a legal clean room. One developer on two machines is still one person who has seen both sides.
 - It does not know what a model saw at runtime. The Isolation Recipes limit which sources a model can reach;
@@ -28,9 +32,11 @@ An adopting Rust repository ends up with five things. No sync tool, no hashes:
 
 The gate runs on `pull_request_target`, so the workflow comes from the default branch. Both jobs check out
 the commit the workflow came from and check the event's head commit, so the scripts and policy never come
-from the pull request. It reports two required checks, `cleanroom-diff` and `cleanroom-deps`. On a public
-repository, GitHub blocks `pull_request_target` by default since 2026-12-02, so an Actions event policy
-must allow it for the gate's workflow. [`docs/INSTALL.md`](docs/INSTALL.md) has the steps and the settings checklist.
+from the pull request. It reports two required checks, `cleanroom-diff` and `cleanroom-deps`. GitHub says
+that since 2026-12-02 it blocks `pull_request_target` by default in affected public repositories that have
+no applicable Actions event policy; existing organisation or enterprise policies still apply. This project
+therefore asks public repositories to add an Actions event policy that allows it for the gate's workflow.
+[`docs/INSTALL.md`](docs/INSTALL.md) has the steps and the settings checklist.
 
 On this repository, required code-owner review is currently off, so a change to the gate itself can merge
 once both checks pass. [`LIMITS.md`](LIMITS.md#this-repositorys-settings) has the current settings.
@@ -51,8 +57,9 @@ once both checks pass. [`LIMITS.md`](LIMITS.md#this-repositorys-settings) has th
   policy file. The Rust pack runs it through
   [cargo-deny-action](https://github.com/EmbarkStudios/cargo-deny-action).
 - **[SPDX](https://spdx.dev/) and [REUSE](https://reuse.software/)** define machine-readable license and
-  copyright tags in source files. The diff gate reads those tags in every file a pull request adds or
-  changes.
+  copyright tags in source files. The diff gate reads the license tag and the copyright notice forms
+  listed in `LIMITS.md`, line by line, in every file a pull request adds or changes. It does not
+  understand REUSE's `REUSE.toml`, `.license` or DEP-5 files.
 - **[ScanCode Toolkit](https://github.com/aboutcode-org/scancode-toolkit)** detects licenses and copyrights
   across a whole codebase. It is far broader than the line patterns the diff gate uses; run it if you need
   a full audit.

@@ -10,17 +10,19 @@ less than its name suggests.
   default branch has another name, change `branches: [main]` in the workflow.
 - The Cargo workspace root is the repository root. If it is not, set `CLEANROOM_CARGO_ROOT` in the
   workflow to the directory that holds the root `Cargo.toml` (this repository does that for its fixture
-  in `packs/rust/fixture/`). Every `Cargo.toml` must then live under that directory and be a member of
-  that workspace.
+  in `packs/rust/fixture/`). Every `Cargo.toml` must then live under that directory and be either the
+  root manifest or the manifest of a member of that workspace.
 - The runner is `ubuntu-latest`. The scripts need bash, git, a POSIX awk and iconv; `workspace-check.sh`
   also needs rustup, cargo and jq. The `ubuntu-latest` image had all of them on 2026-12-03.
-- **Public repositories: an Actions event policy must allow `pull_request_target` for the gate's
-  workflow.** GitHub's changelog of 2026-12-02 says that from that day GitHub Actions blocks
+- **Affected public repositories: an Actions event policy must allow `pull_request_target` for the
+  gate's workflow.** GitHub's changelog of 2026-12-02 says that from that day GitHub Actions blocks
   `pull_request_target` workflows by default in affected public repositories (on GitHub Free, Team and
   Enterprise Cloud); private and internal repositories are not affected. GitHub's documentation says the
   default applies to public repositories that do not already have an applicable Actions event policy,
-  and that policies can be scoped to specific workflow paths. Set it up in section 3 before the first
-  pull request.
+  and that policies can be scoped to specific workflow paths. Check which Actions policies your
+  organisation or enterprise already applies: an existing policy, not the default, then decides whether
+  the gate runs. This project asks every public repository to add the policy in section 3 before the
+  first pull request, so the gate does not depend on which case applies.
 
   What a blocked run looked like here: on 2026-12-03, before this repository had a policy, the
   `cleanroom` workflow run for a new pull request ended with the conclusion `startup_failure` and no
@@ -82,8 +84,8 @@ workspace cases also need cargo and jq).
 `pull_request_target` runs the workflow from the default branch, so the workflow, the scripts,
 `.gitattributes`, `deny.toml` and `CODEOWNERS` go to `main` in one commit **before** the ruleset is
 switched on. On a public repository, add the Actions event policy (section 3) next. The first pull
-request after that exercises them. Until the workflow is on `main`, and on a public repository until
-the policy allows it, pull requests run no gate.
+request after that exercises them. Until the workflow is on `main`, and on an affected public repository
+until a policy allows it, pull requests run no gate.
 
 That first commit must not contain a `GAP-<nn>` marker outside `specs/` or an open entry in
 `specs/GAPS.md`. The gap gate reads the whole tree of every pull request, not only its diff, so a marker
@@ -114,6 +116,7 @@ Ruleset on `main` (Settings, Rules, Rulesets):
 
 - [ ] Enforcement status: active. Bypass list: empty.
 - [ ] Require a pull request before merging, with:
+  - [ ] Required approvals: at least 1;
   - [ ] Require review from Code Owners;
   - [ ] Require approval of the most recent reviewable push;
   - [ ] Dismiss stale pull request approvals when new commits are pushed.
@@ -136,6 +139,10 @@ General settings:
 - [ ] Pull requests: allow squash merging only. The diff gate reads the net change of a pull request. With
   merge commits or rebase merging, content added and later removed inside the pull request would still
   enter history.
+
+- [ ] Then, as the agent's identity (section 4), open a pull request that changes only an owned file, such
+  as `deny.toml`. Check that once both checks pass it still waits for a code owner's approval. The
+  code-owner items are not working before that.
 
 The code-owner items only protect anything when the agent pushes as an identity that is not a code owner
 (section 4). **On the cleanroom-ai repository itself they are off** until that identity exists; its
@@ -187,19 +194,27 @@ until that test has been done.
   whole, as it is at the head), and one `finding:` line per problem, with an annotation on the file and
   line. The rule name is in brackets: `spdx`, `copyright`, `license-text`, `encoding`, `vendored-path`,
   `cargo-layout`. File names and excerpts are printed with control characters and backslashes as `\xNN`.
-  A git error stops the scan with exit status 2.
-- An `spdx` finding quotes the value it read. The value is what follows the tag and its colon, with
-  blanks at both ends removed and then at most one of `*/`, `-->` or a backtick removed from the end.
-  It must equal an `spdx` line of `policy.txt` exactly: `MIT or Apache-2.0` (lower-case operator),
-  `(MIT OR Apache-2.0)` and `MIT, Apache-2.0` all fail when only `MIT OR Apache-2.0` is listed.
-- `gap-gate` prints one `finding:` line per marker or bad entry. `specs/GAPS.md` must be a regular UTF-8
+  Exit status: 0 no findings; 1 findings, or no merge base between the workflow commit and the head
+  (an `::error::` line says so); 2 a git command or another tool failed, which stops the scan.
+- An `spdx` finding quotes the value it read when the value is not empty, at most its first 160 bytes
+  followed by `...`; an empty value has its own message ("SPDX license tag without a value"). The value is
+  what follows the tag and its colon, with blanks at both ends removed and then at most one of `*/`,
+  `-->` or a backtick removed from the end; inside a Markdown inline code span it ends at the closing
+  backtick. It must equal an `spdx` line of `policy.txt` exactly: `MIT or Apache-2.0` (lower-case
+  operator), `(MIT OR Apache-2.0)` and `MIT, Apache-2.0` all fail when only `MIT OR Apache-2.0` is listed.
+- A `copyright` finding names the holder it read, cut the same way, or says the notice has no holder.
+  The notice forms it reads, and the ordinary text that still fails, are listed in
+  [`LIMITS.md`](../LIMITS.md#which-copyright-notices-the-diff-gate-reads).
+- `gap-gate` prints one `finding:` line per marker or bad entry. A git read error, including an object
+  `git grep` could not read during the marker search, stops it with exit status 2. `specs/GAPS.md` must be a regular UTF-8
   file in the format of `templates/specs/GAPS.md`; anything else in its entry list fails.
 - `lock-delta` writes a table of `Cargo.lock` changes to the job summary. It does not judge the changes.
   It compares only the `name`, `version` and `source` lines of each `[[package]]` entry. No `Cargo.lock`
   at a commit counts as no crates. It fails the job (exit status 2, message on the log) when a git
   command fails, the path is not a regular file, the file cannot be read or is not UTF-8 text, or a
-  `[[package]]` entry has no `name` or `version` line, a repeated one, or one not written as
-  `key = "value"`.
+  `[[package]]` entry has no `name` or `version` line, a repeated one, or a line whose first word is
+  `name`, `version` or `source` that is not written as `key = "value"` (a `source` line without `=`,
+  for example).
 - `cleanroom-deps` prints what `prepare-tree.sh` rejected (symlinks and gitlinks not allowed in
   `policy.txt`) or removed from the pull request tree, then the result of `workspace-check.sh` (every
   `Cargo.toml` in the tree must be the root manifest or a workspace member, per `cargo metadata`; a

@@ -42,7 +42,7 @@ jobs:
         if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
         run: .github/cleanroom/lock-delta.sh "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
 
-  cleanroom-deps:                 # cargo touches the PR tree here, so no credential stays on disk
+  cleanroom-deps:                 # cargo touches the PR tree here: checkout keeps no credential, the fetch gets the token for one command
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
