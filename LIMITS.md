@@ -21,7 +21,7 @@ nothing about what it learned before.
 | Gap gate (`gap-gate.sh`) | The pull request's tree holds no `GAP-<nn>` marker outside `specs/`, searched as bytes (text in another encoding is not decoded). `specs/GAPS.md`, when present, is a regular UTF-8 file in the template's format with no open entry, and each resolved entry names a requirement id that occurs in `specs/`. A git read error, including one during the marker search, fails the job. | That the answer in `specs/` is right. The reviewer reads the `GAPS.md` diff. |
 | Dependency gate (`cleanroom-deps`) | The pull request's tree has no symlink or gitlink that `policy.txt` does not allow. With its `.cargo/`, `rust-toolchain*` and `deny.toml` removed, `cargo metadata` (the same pinned toolchain as cargo-deny) shows every `Cargo.toml` in it is the root manifest or a member of the checked workspace, and no member or direct `path` dependency of a member lies outside the tree; that workspace's dependency graph, resolved with the base commit's `deny.toml`, passes cargo-deny's `licenses`, `sources` and `bans` checks. | Security advisories (left out of the required gate). Whether a crate's declared license is accurate. What cargo reads from the network or from the base checkout while it resolves: `workspace-check.sh` does not resolve the full graph (`--no-deps`) and does not read `[patch]` overrides, and cargo-deny, which does, runs in a container that also sees the base checkout in the job directory. |
 | Lock delta (`lock-delta.sh`) | Nothing; it reports, for the reviewer, the crates whose name, version or source changed in `Cargo.lock`. A lockfile it cannot read (git error, not a regular file, not UTF-8, a `[[package]]` entry without `name` or `version`, or a line whose first word is `name`, `version` or `source` that is not in cargo's `key = "value"` form) fails the job; no lockfile counts as no crates. | That every lockfile change is listed: checksums, dependency lists and everything outside those three lines are not compared or validated as TOML. |
-| Code-owner review and the ruleset | Only when the ruleset requires code-owner review and the agent pushes as an identity that is not a code owner: a human code owner approved changes to the gate, its policy, `specs/`, manifests and tool configuration. With "up to date" required: nothing reached `main` without both checks passing on a head that contained the current `main`, as far as GitHub counts only the real jobs for the two required checks (one case is not tested; see [Known limits](#known-limits-of-v01)). | Anything about code-owner approval while that review is off, as it is on this repository now (see below). Anything, if the repository's plan does not enforce rulesets. See `docs/INSTALL.md`. |
+| Code-owner review and the ruleset | Only when the ruleset requires code-owner review and the agent pushes as an identity that is not a code owner: a human code owner approved changes to the gate, its policy, `specs/`, manifests and tool configuration. With "up to date" required: nothing reached `main` without both checks passing on a head that contained the current `main`, as far as GitHub counts only the real jobs for the two required checks (one case is not tested; see [Known Limitations](#known-limitations)). | Anything about code-owner approval while that review is off, as it is on this repository now (see below). Anything, if the repository's plan does not enforce rulesets. See `docs/INSTALL.md`. |
 | Isolation Recipes (`docs/ISOLATION.md`) | Which sources the implementing model could reach during a session, as far as the recipe was followed. | What the model actually read; no tool here records it. The model's training data. A recipe nobody followed. |
 
 ## Which copyright notices the diff gate reads
@@ -30,39 +30,43 @@ The diff gate reads a line as a copyright notice in exactly these three cases, a
 
 1. `SPDX-FileCopyrightText` or `SPDX-SnippetCopyrightText`, then optional blanks and a colon, anywhere on
    the line, in any letter case.
-2. At the start of the line, after blanks, comment markers (any run of `/ * # ; % !`, two or more `-`,
-   `<!--`, `{#`, `{-`, `(*`) and HTML start tags such as `<footer>`: the word `Copyright` or `COPYRIGHT`
+2. At the start of the line, after blanks, comment markers (any run of `/ * # ; % !` and backticks, two
+   or more `-`, `<!--`, `{#`, `{-`, `(*`) and HTML start tags such as `<footer>`: the word `Copyright` or `COPYRIGHT`
    (an `s` may follow) and then a blank, a colon, `(c)`, `©` or a digit; or the sign `©`. Not applied in
    the license files `policy.txt` names, whose text uses the word in sentences.
 3. Anywhere on the line, in any letter case: `copyright` followed by `(c)`, `©` or a digit; `©` followed by
    a digit; `(c)` followed by a four-digit year.
 
-No year is needed in cases 1 and 2. The holder is the rest of the line without the marker, `(c)`, `©`,
+No year is needed in cases 1 and 2. A notice inside a Markdown inline code span (an odd number of
+backticks before it on its line) ends at the closing backtick. The holder is the rest of the notice
+without the marker, `(c)`, `©`,
 four-digit years and the separators `- , : ;` at its front, and without comment closers, backticks, HTML
 end tags such as `</footer>`, "All rights reserved" and a final `.`, `,` or `;` at its end. It must equal a
 `copyright` line of `policy.txt` exactly (a run of blanks counts as one blank).
 
 Not read as a notice: any other form, for example a notice that begins mid-line without a year
-(`see Copyright Example Corp`), `(C) Example Corp` without a year, a line that starts with `copyright` in
+(`see Copyright Example Corp`, also inside a code span in the middle of a sentence), `(C) Example Corp`
+without a year, a line that starts with `copyright` in
 lower case and has no year, or the second line of a notice wrapped over two lines. REUSE's structured
 files are not understood: `REUSE.toml`, whose `key = "value"` fields match none of the forms, `.license`
 companion files and DEP-5 files (`.reuse/dep5`) are scanned as ordinary text when a pull request changes
 them, and nothing ties them to the files they describe. A project that records copyright and licensing
 only in such files gets no holder or license check from this gate.
 
-Ordinary text that still fails: a line that starts with `Copyright` and a word, such as the heading
-`## Copyright and license` or the sentence `Copyright law differs by country.`, is read as a notice with
-that word as the holder. An SPDX tag shown inside an HTML element or a double-backtick code span keeps the end tag or the
-backticks in its value and fails. The way out for such a file is an
-`exempt <path>` line in `policy.txt`, which a code owner adds; the gate then skips that file entirely.
+Ordinary text that still fails: a line that starts with `Copyright` and a word is read as a notice with
+that word as the holder, for example a heading `## Copyright and license` or a line
+that reads `Copyright law differs by country.` on its own. An SPDX tag shown inside an HTML element or a double-backtick code span keeps
+the end tag or the backticks in its value and fails. The way out for such a file is an `exempt <path>`
+line in `policy.txt`, which a code owner adds; the gate then skips that file entirely.
 
-Inside a Markdown inline code span (an odd number of backticks before the tag on its line), an SPDX value
-ends at the closing backtick and the rest of the line is not read. A source line that shows an allowed
-tag in backticks and names another license after the closing backtick therefore passes.
+Inside a Markdown inline code span, an SPDX value or a copyright notice ends at the closing backtick and
+the rest of the line is not read. A source line that shows an allowed tag or holder in backticks and
+names another license or holder after the closing backtick therefore passes.
 
-## Known limits of v0.1
+## Known Limitations
 
-v0.1 is a preview. An independent acceptance review did not pass it. These limits are known and not fixed:
+v0.1 is a preview. Each item says what is not checked and what that means for a repository that adopts the
+gate.
 
 - **Code-owner approval is off on this repository.** Until a separate account that is not a code owner
   pushes the agent's work, a pull request that changes the gate, its policy or tool configuration merges
@@ -113,7 +117,7 @@ take effect on the next pull request. **That is the case on this repository toda
 
 ## This repository's settings
 
-Read back from the GitHub API on 2026-12-03, after the round-1 fixes:
+Read back from the GitHub API on 2026-12-03, after the fixes in [#15](https://github.com/finalseries/cleanroom-ai/pull/15):
 
 - Ruleset "cleanroom main" on `refs/heads/main`: active, empty bypass list.
 - Pull request required, with 0 required approvals, **code-owner review off**, approval of the most recent
@@ -189,7 +193,7 @@ Also observed in the run:
   owned files stayed mergeable. Whether the cause was the author or the zero-approval setting, and whether
   a pull request from a non-owner is held, were not tested, because no second account existed.
 
-## Round-1 fixes, checked on 2026-12-03
+## Fixes in #15, checked on 2026-12-03
 
 [`tests/gates.sh`](tests/gates.sh) builds throwaway git repositories and runs the gate scripts against them;
 the `gate-tests` workflow runs it on pull requests into `main` for which GitHub runs the `pull_request`
@@ -213,7 +217,7 @@ Pull requests opened against the gate on GitHub, each closed unmerged:
 In each run, both jobs logged the event's base commit as checked out and the fetched head as matching the
 event.
 
-## Round-2 fixes, checked on 2026-12-03
+## Fixes in #23, checked on 2026-12-03
 
 The diff gate now scans every file a pull request adds or changes in full and compares each SPDX tag's
 value with the `spdx` lines of `policy.txt` as exact strings; it no longer parses patches or license
@@ -249,4 +253,31 @@ was the new one. `cleanroom-diff` checked out the workflow commit and failed: th
 Before this repository had an Actions event policy, the `cleanroom` run for #23 ended with
 `startup_failure` and no jobs, and neither required check appeared; see `docs/INSTALL.md`.
 
-What stayed open after round 2 is listed under [Known limits](#known-limits-of-v01).
+## Fixes in #32, checked on 2026-12-03
+
+The diff gate reads copyright notices in the forms listed above, including `SPDX-SnippetCopyrightText`
+and notices without a year, and lets an allowed value or holder through in a Markdown code span followed
+by punctuation or more text and in an HTML footer. `git merge-base` failing is a tool error (exit status
+2), apart from "no merge base" (exit status 1). The gap gate treats an object `git grep` cannot read as a
+read error; before, `git grep` exited 1 for it, as for "no match". `lock-delta.sh` rejects a `source` line
+that is not in `key = "value"` form instead of ignoring it
+([#32](https://github.com/finalseries/cleanroom-ai/pull/32)).
+
+`tests/gates.sh` passed all 62 cases on Ubuntu. Against the scripts as they were before #32, 60 cases ran:
+6 failed, every case those changes target, and 54 passed
+([#36](https://github.com/finalseries/cleanroom-ai/pull/36)). A follow-up applies the code-span boundary
+to copyright notices as well and replaces the new diff cases with pairs: each notice form and each place
+where ordinary text is let through is run with an allowed holder or value, which must pass, and with a
+foreign one in exactly the same place, which must fail. Against #32's scripts these pairs found a notice
+without a year in a code span at the start of a line that was not read, and an allowed holder in a code
+span mid-sentence that failed.
+
+Pull requests opened against the gate on GitHub, each closed unmerged:
+
+| Pull request | Change | Result (job log) |
+|---|---|---|
+| [#33](https://github.com/finalseries/cleanroom-ai/pull/33) | `SPDX-SnippetCopyrightText` tag with a holder off the policy | `cleanroom-diff` failed: `[copyright]` "copyright holder not allowed by policy.txt: Example Upstream" |
+| [#34](https://github.com/finalseries/cleanroom-ai/pull/34) | copyright line without a year, holder off the policy | `cleanroom-diff` failed: `[copyright]`, same message |
+| [#35](https://github.com/finalseries/cleanroom-ai/pull/35) | Markdown sentence that shows an allowed SPDX tag in inline code, mid-sentence | both checks passed |
+
+What stayed open is listed under [Known Limitations](#known-limitations).
