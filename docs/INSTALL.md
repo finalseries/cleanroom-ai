@@ -12,8 +12,8 @@ less than its name suggests.
   workflow to the directory that holds the root `Cargo.toml` (this repository does that for its fixture
   in `packs/rust/fixture/`). Every `Cargo.toml` must then live under that directory and be a member of
   that workspace.
-- The runner is `ubuntu-latest`. The scripts need bash, git, a POSIX awk, GNU sed and iconv;
-  `workspace-check.sh` also needs cargo and jq. The `ubuntu-latest` image had all of them on 2026-12-03.
+- The runner is `ubuntu-latest`. The scripts need bash, git, a POSIX awk and iconv; `workspace-check.sh`
+  also needs rustup, cargo and jq. The `ubuntu-latest` image had all of them on 2026-12-03.
 
 ## 1. Copy five things
 
@@ -46,11 +46,16 @@ Then:
   CRLF line endings does not run on the Linux runner, and the gate then fails every pull request.
 - Make the scripts executable in git: `git update-index --chmod=+x .github/cleanroom/*.sh` (needed when
   you commit from Windows).
-- Edit `.github/cleanroom/policy.txt`: the copyright holders and SPDX ids your own files use, and your own
-  license files. The file explains its keys. `exempt` lines are the escape hatch for a file the gate must
-  not scan (for example a binary file, which the diff gate cannot read); `allow-symlink` and
-  `allow-gitlink` lines let the dependency job accept a symlink or submodule. Each one is a
-  code-owner-reviewed change.
+- Edit `.github/cleanroom/policy.txt`: the copyright holders and SPDX license expressions your own files
+  use, and your own license files. The file explains its keys. An `spdx` line is a whole expression,
+  compared as an exact string: list each value your files carry (this repository lists
+  `MIT OR Apache-2.0`, `MIT` and `Apache-2.0`). `exempt` lines are the escape hatch for a file the gate must
+  not scan (a binary file, which the diff gate cannot read, or documentation and tests that must show
+  other license values); `allow-symlink` and `allow-gitlink` lines let the dependency job accept a
+  symlink or submodule. Each one is a code-owner-reviewed change.
+- The diff gate scans every file a pull request adds or changes in full, not only the changed lines. A
+  file that already carries a value or holder off the policy fails the first pull request that touches
+  it. Before installing, find such files and fix them or list them as `exempt`.
 - Edit the license allowlist in `deny.toml` if your project needs a different one.
 
 There is no sync tool. To update, copy the files again and review the diff. To test a copy, run
@@ -80,10 +85,12 @@ Ruleset on `main` (Settings, Rules, Rulesets):
 - [ ] Require status checks to pass: `cleanroom-diff` and `cleanroom-deps`, each with **GitHub Actions**
   selected as the expected source. The job names are unique on purpose: GitHub documents that the same job
   name in several workflows gives ambiguous results.
-- [ ] Under the status check rule: require branches to be up to date before merging. Both jobs check the
-  event's base and head commits. With this on, a pull request merges only when its head contains the
-  current `main`, so with squash merging the tree the jobs checked is the tree that lands. Without it, a
-  pull request checked against an older `main` can merge after `main` has moved.
+- [ ] Under the status check rule: require branches to be up to date before merging. Both jobs check out
+  the commit the workflow came from (the tip of `main` when the event fired) and check the event's head
+  commit; `cleanroom-diff` fails unless that head contains the checked-out commit. With this rule on, a
+  pull request merges only when its head contains the current `main`, so with squash merging the tree
+  the jobs checked is the tree that lands. Without it, a pull request checked against an older `main`
+  can merge after `main` has moved.
 - [ ] Block force pushes.
 - [ ] Optional, under the pull request rule: allowed merge methods, squash only. In the 2026-12-03 run a
   ruleset with only squash allowed refused merge-commit and rebase merges while the repository setting
@@ -137,17 +144,29 @@ until that test has been done.
 
 ## 6. Reading a failure
 
-- Both jobs start with `fetch-pr.sh`. It fails when the checked-out commit is not the event's base commit,
-  or when the pull request head is no longer the event's head commit (a newer push has its own run).
-- `cleanroom-diff` prints the merge base, the files the pull request changes, and one `finding:` line per
-  problem, with an annotation on the file and line. The rule name is in brackets: `spdx`, `copyright`,
-  `license-text`, `encoding`, `patch`, `vendored-path`, `cargo-layout`. File names and excerpts are printed
-  with control characters and backslashes as `\xNN`. A git error stops the scan with exit status 2.
+- Both jobs first log the workflow commit and the event's `pull_request.base.sha`, then run
+  `fetch-pr.sh`. It fails when the checked-out commit is not the workflow commit, or when the pull request
+  head is no longer the event's head commit (a newer push has its own run). In `cleanroom-diff` it also
+  fails when the head does not contain the workflow commit: update the branch.
+- `cleanroom-diff` prints the merge base, every file the pull request adds or changes (each is scanned
+  whole, as it is at the head), and one `finding:` line per problem, with an annotation on the file and
+  line. The rule name is in brackets: `spdx`, `copyright`, `license-text`, `encoding`, `vendored-path`,
+  `cargo-layout`. File names and excerpts are printed with control characters and backslashes as `\xNN`.
+  A git error stops the scan with exit status 2.
+- An `spdx` finding quotes the value it read. The value is what follows the tag and its colon, with
+  blanks at both ends removed and then at most one of `*/`, `-->` or a backtick removed from the end.
+  It must equal an `spdx` line of `policy.txt` exactly: `MIT or Apache-2.0` (lower-case operator),
+  `(MIT OR Apache-2.0)` and `MIT, Apache-2.0` all fail when only `MIT OR Apache-2.0` is listed.
 - `gap-gate` prints one `finding:` line per marker or bad entry. `specs/GAPS.md` must be a regular UTF-8
   file in the format of `templates/specs/GAPS.md`; anything else in its entry list fails.
-- `lock-delta` writes a table of `Cargo.lock` changes to the job summary. It reports and does not judge
-  the changes, but a git or script error (for example, no merge base) fails the job.
+- `lock-delta` writes a table of `Cargo.lock` changes to the job summary. It does not judge the changes.
+  It compares only the `name`, `version` and `source` lines of each `[[package]]` entry. No `Cargo.lock`
+  at a commit counts as no crates. It fails the job (exit status 2, message on the log) when a git
+  command fails, the path is not a regular file, the file cannot be read or is not UTF-8 text, or a
+  `[[package]]` entry has no `name` or `version` line, a repeated one, or one not written as
+  `key = "value"`.
 - `cleanroom-deps` prints what `prepare-tree.sh` rejected (symlinks and gitlinks not allowed in
   `policy.txt`) or removed from the pull request tree, then the result of `workspace-check.sh` (every
-  `Cargo.toml` in the tree must be the root manifest or a workspace member, per `cargo metadata`), then
-  the cargo-deny report.
+  `Cargo.toml` in the tree must be the root manifest or a workspace member, per `cargo metadata`; a
+  nested `[workspace]` table makes cargo fail), then the cargo-deny report. Both cargo steps use the
+  toolchain named by `CLEANROOM_RUST` in the workflow; `workspace-check.sh` prints its cargo version.
