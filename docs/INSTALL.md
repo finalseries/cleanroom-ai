@@ -28,7 +28,7 @@ less than its name suggests.
   `cleanroom` workflow run for a new pull request ended with the conclusion `startup_failure` and no
   jobs. Neither `cleanroom-diff` nor `cleanroom-deps` was reported on the pull request, and GitHub
   showed the pull request as blocked (`mergeStateStatus` `BLOCKED`). Its only other check had passed and
-  the ruleset requires no approval, so the missing required checks are the likely reason; no merge was
+  the ruleset then required no approval, so the missing required checks are the likely reason; no merge was
   attempted, so that the required checks alone held it is not verified. After the policy was added,
   closing and reopening the pull request started the gate, and both checks appeared.
 
@@ -140,13 +140,17 @@ General settings:
   merge commits or rebase merging, content added and later removed inside the pull request would still
   enter history.
 
-- [ ] Then, as the agent's identity (section 4), open a pull request that changes only an owned file, such
-  as `deny.toml`. Check that once both checks pass it still waits for a code owner's approval. The
-  code-owner items are not working before that.
+- [ ] Then, with the agent's own token (section 4), open a pull request that changes only an owned file,
+  such as `.cargo/config.toml` or a `Cargo.toml`. Once both checks pass, check that it still waits for a
+  code owner: `gh pr view <n> --json reviewDecision,mergeStateStatus` shows `REVIEW_REQUIRED` and
+  `BLOCKED`. With the same token, try to approve it and to squash-merge it; both must be refused. Close it
+  unmerged. The code-owner items are not working before that.
+- [ ] With the same token, push a branch whose only change is under `.github/workflows/`. The push must be
+  refused. If it is accepted, delete the branch and remove the token's Workflows permission.
 
 The code-owner items only protect anything when the agent pushes as an identity that is not a code owner
-(section 4). **On the cleanroom-ai repository itself they are off** until that identity exists; its
-current settings are listed in [`LIMITS.md`](../LIMITS.md#this-repositorys-settings).
+(section 4). On the cleanroom-ai repository they are on and the agent pushes as such an identity; its
+current settings and what was observed are in [`LIMITS.md`](../LIMITS.md#this-repositorys-settings).
 
 ## 4. Agent identity
 
@@ -159,12 +163,31 @@ that user, and a pull request's author cannot approve it. When the agent pushes 
 owner's account, nobody can give that pull request a valid code-owner approval, so the code-owner rule
 cannot hold the agent's changes to the gate.
 
-What was observed: in the 2026-12-03 run, with "Require review from Code Owners" on and **zero**
-required approvals, GitHub did not request a code-owner review on pull requests whose author was the
-only code owner, and they stayed mergeable while changing owned files. That run cannot tell whether the
-cause was the author being the owner or the zero-approval setting. The recommended settings above have
-not yet been tested with a pull request from a non-owner identity. Do not count on the code-owner rule
-until that test has been done.
+Keep the agent's token in a password manager and read it for each use into the environment of the one
+command that needs it, not into a git remote URL, the git configuration or a file. A manager that asks a
+person to approve each read also shows when the token is used.
+
+What was observed on this repository, on 2026-12-03, with the settings in section 3 (one approval, code
+owners, most recent push, stale approvals dismissed) and a bot account with write access that is not a code
+owner, using that account's token:
+
+- Pull requests from the bot that added `.cargo/config.toml` or changed a `Cargo.toml` below the
+  repository root passed both checks and stayed blocked: `reviewDecision` `REVIEW_REQUIRED`,
+  `mergeStateStatus` `BLOCKED`, with a review requested from the code owner as code owner.
+- The bot could not approve its own pull request ("Can not approve your own pull request"), and a squash
+  merge through the API was refused: "Repository rule violations found. Waiting on code owner review from
+  yohaneowo."
+- While the token had the Workflows permission, a push of a branch that changed only a workflow file was
+  accepted. With Workflows set to no access, the same push was refused: "refusing to allow a Personal
+  Access Token to create or update workflow ... without `workflow` scope".
+
+Not shown: that an approval from someone with write access who is not a code owner would leave the pull
+request blocked. This repository has only the code owner and the bot account.
+
+Earlier, with "Require review from Code Owners" on and **zero** required approvals, GitHub did not
+request a code-owner review on pull requests whose author was the only code owner, and they stayed
+mergeable while changing owned files. That run cannot tell whether the cause was the author being the
+owner or the zero-approval setting.
 
 ## 5. Credentials and private repositories
 

@@ -21,7 +21,7 @@ nothing about what it learned before.
 | Gap gate (`gap-gate.sh`) | The pull request's tree holds no `GAP-<nn>` marker outside `specs/`, searched as bytes (text in another encoding is not decoded). `specs/GAPS.md`, when present, is a regular UTF-8 file in the template's format with no open entry, and each resolved entry names a requirement id that occurs in `specs/`. A git read error, including one during the marker search, fails the job. | That the answer in `specs/` is right. The reviewer reads the `GAPS.md` diff. |
 | Dependency gate (`cleanroom-deps`) | The pull request's tree has no symlink or gitlink that `policy.txt` does not allow. With its `.cargo/`, `rust-toolchain*` and `deny.toml` removed, `cargo metadata` (the same pinned toolchain as cargo-deny) shows every `Cargo.toml` in it is the root manifest or a member of the checked workspace, and no member or direct `path` dependency of a member lies outside the tree; that workspace's dependency graph, resolved with the base commit's `deny.toml`, passes cargo-deny's `licenses`, `sources` and `bans` checks. | Security advisories (left out of the required gate). Whether a crate's declared license is accurate. What cargo reads from the network or from the base checkout while it resolves: `workspace-check.sh` does not resolve the full graph (`--no-deps`) and does not read `[patch]` overrides, and cargo-deny, which does, runs in a container that also sees the base checkout in the job directory. |
 | Lock delta (`lock-delta.sh`) | Nothing; it reports, for the reviewer, the crates whose name, version or source changed in `Cargo.lock`. A lockfile it cannot read (git error, not a regular file, not UTF-8, a `[[package]]` entry without `name` or `version`, or a line whose first word is `name`, `version` or `source` that is not in cargo's `key = "value"` form) fails the job; no lockfile counts as no crates. | That every lockfile change is listed: checksums, dependency lists and everything outside those three lines are not compared or validated as TOML. |
-| Code-owner review and the ruleset | Only when the ruleset requires code-owner review and the agent pushes as an identity that is not a code owner: a human code owner approved changes to the gate, its policy, `specs/`, manifests and tool configuration. With "up to date" required: nothing reached `main` without both checks passing on a head that contained the current `main`, as far as GitHub counts only the real jobs for the two required checks (one case is not tested; see [Known Limitations](#known-limitations)). | Anything about code-owner approval while that review is off, as it is on this repository now (see below). Anything, if the repository's plan does not enforce rulesets. See `docs/INSTALL.md`. |
+| Code-owner review and the ruleset | Only when the ruleset requires code-owner review and the agent pushes as an identity that is not a code owner: a human code owner approved changes to the gate, its policy, `specs/`, manifests and tool configuration. With "up to date" required: nothing reached `main` without both checks passing on a head that contained the current `main`, as far as GitHub counts only the real jobs for the two required checks (one case is not tested; see [Known Limitations](#known-limitations)). | That an approval from someone who is not a code owner leaves the pull request blocked; with two accounts this was not tested (see [Known Limitations](#known-limitations)). Anything, if the repository's plan does not enforce rulesets. See `docs/INSTALL.md`. |
 | Isolation Recipes (`docs/ISOLATION.md`) | Which sources the implementing model could reach during a session, as far as the recipe was followed. | What the model actually read; no tool here records it. The model's training data. A recipe nobody followed. |
 
 ## Which copyright notices the diff gate reads
@@ -68,10 +68,15 @@ names another license or holder after the closing backtick therefore passes.
 v0.1 is a preview. Each item says what is not checked and what that means for a repository that adopts the
 gate.
 
-- **Code-owner approval is off on this repository.** Until a separate account that is not a code owner
-  pushes the agent's work, a pull request that changes the gate, its policy or tool configuration merges
-  once both checks pass, with no owner approval. An adopter has to set up that identity
-  (`docs/INSTALL.md`, sections 3 and 4) and test that it is held, because that test has not been done here.
+- **Code-owner approval is required here, but only two accounts tested it.** The ruleset requires one
+  approval, code-owner review and approval of the most recent push, and the agent pushes as a bot account
+  with write access that is not a code owner. Its pull requests that added `.cargo/config.toml` or changed
+  a `Cargo.toml` below the root passed both checks and stayed blocked; the bot could neither approve nor
+  merge them (see [Code-owner hold](#code-owner-hold-checked-on-2026-12-03)). Not shown: that an approval
+  from someone with write access who is not a code owner leaves such a pull request blocked, because the
+  repository has no third account; and the owner approving and merging a bot pull request, which is to
+  happen first on the pull request that adds this section. An adopter has to run the same test with their
+  own agent identity (`docs/INSTALL.md`, sections 3 and 4).
 - **Only the copyright notice forms above are read.** A notice in any other form, or recorded only in
   `REUSE.toml`, `.license` or DEP-5 files, is not checked against `policy.txt`.
 - **Some ordinary documents fail the diff gate.** Headings or sentences that start with `Copyright` and an
@@ -113,15 +118,16 @@ gate.
 The gate does not reject a pull request that changes `.cargo/`, `rust-toolchain*`, `deny.toml`, the workflow
 or the gate scripts. It runs the base commit's copies and ignores the pull request's. The change itself is
 held by code-owner review. Without required code-owner review, such a change can merge with green checks and
-take effect on the next pull request. **That is the case on this repository today.**
+take effect on the next pull request. This repository requires code-owner review; see below.
 
 ## This repository's settings
 
-Read back from the GitHub API on 2026-12-03, after the fixes in [#15](https://github.com/finalseries/cleanroom-ai/pull/15):
+Read back from the GitHub API on 2026-12-03, before the code-owner hold test below:
 
 - Ruleset "cleanroom main" on `refs/heads/main`: active, empty bypass list.
-- Pull request required, with 0 required approvals, **code-owner review off**, approval of the most recent
-  push off, stale approvals dismissed on push, squash the only allowed merge method.
+- Pull request required, with 1 required approval, code-owner review on, approval of the most recent push
+  on, stale approvals dismissed on push, squash the only allowed merge method. The API also reports
+  `require_extra_approval_for_unattributed_changes: true`; what that setting holds was not tested.
 - Required checks `cleanroom-diff` and `cleanroom-deps`, source GitHub Actions; branches must be up to
   date before merging.
 - Force pushes blocked. Repository setting: squash merging only.
@@ -129,12 +135,30 @@ Read back from the GitHub API on 2026-12-03, after the fixes in [#15](https://gi
   repository had no Actions policy): active, workflow path `.github/workflows/cleanroom-gate.yml` only,
   allowed events `pull_request_target` only.
 
-Code-owner review stays off until a separate non-owner account exists to push the agent's work. With the
-only code owner as the author it would not hold anything: an author cannot approve their own pull request,
-and in the 2026-12-03 run, with zero required approvals, GitHub did not even request the review (see
-"Also observed" below and `docs/INSTALL.md`, section 4). With one required approval it was not tested.
-Until then, a pull request from anyone with write access that changes the gate, its policy or tool
-configuration can merge once both checks pass.
+The agent pushes as a separate bot account: an organisation member with write access, not a code owner
+and not an admin. Its fine-grained token is limited to this repository, with Contents and Pull requests
+read and write; that it lacks the Workflows permission shows in the last test below. The only code owner
+is the repository admin.
+
+## Code-owner hold, checked on 2026-12-03
+
+With the settings above, using the bot account's token. Each pull request was closed unmerged.
+
+| Test | Result (from the API) |
+|---|---|
+| [#38](https://github.com/finalseries/cleanroom-ai/pull/38): the bot adds `.cargo/config.toml` | `cleanroom-diff` and `cleanroom-deps` passed; `reviewDecision` `REVIEW_REQUIRED`, `mergeStateStatus` `BLOCKED`; a review was requested from the code owner as code owner |
+| [#39](https://github.com/finalseries/cleanroom-ai/pull/39): the bot changes `packs/rust/fixture/crates/x/Cargo.toml` | the same |
+| The bot approves #38 | refused (422): "Can not approve your own pull request" |
+| The bot squash-merges #38 through the API, while it read `BLOCKED` | refused (405): "Repository rule violations found. Waiting on code owner review from yohaneowo." |
+| The bot pushes a branch whose only change is to `.github/workflows/gate-tests.yml` | refused: "refusing to allow a Personal Access Token to create or update workflow `.github/workflows/gate-tests.yml` without `workflow` scope" |
+
+The last test was first run while the token still had the Workflows permission; the push was then
+accepted, and the branch was deleted without a run starting. The token's settings decide this, not the
+ruleset.
+
+Not shown: that an approval from someone with write access who is not a code owner leaves such a pull
+request blocked (the repository has only the code owner and the bot account), and the code owner approving
+and merging a bot pull request, which is to happen first on the pull request that adds this section.
 
 ## What the pinned actions fetch
 
@@ -191,7 +215,8 @@ Also observed in the run:
 - **When the author was the only code owner, GitHub did not request a code-owner review.** With "Require
   review from Code Owners" on and zero required approvals, pull requests by the code owner that changed
   owned files stayed mergeable. Whether the cause was the author or the zero-approval setting, and whether
-  a pull request from a non-owner is held, were not tested, because no second account existed.
+  a pull request from a non-owner is held, were not tested then, because no second account existed. With
+  one required approval, see [Code-owner hold](#code-owner-hold-checked-on-2026-12-03).
 
 ## Fixes in #15, checked on 2026-12-03
 
