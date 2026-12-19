@@ -922,8 +922,138 @@ t_workflow_order() {
   begin "workflow: each job runs the gate scripts in the order these tests use"
   local got want
   got=$(grep -oE '\.github/cleanroom/[a-z-]+\.sh' "$here/packs/rust/cleanroom-gate.yml" | tr '\n' ' ')
+  got="$(grep -oE '\.github/cleanroom/[a-z-]+\.sh' "$here/packs/rust/cleanroom-diff.yml" | tr '\n' ' ')$got"
   want='.github/cleanroom/fetch-pr.sh .github/cleanroom/diff-scan.sh .github/cleanroom/gap-gate.sh .github/cleanroom/lock-delta.sh .github/cleanroom/fetch-pr.sh .github/cleanroom/prepare-tree.sh .github/cleanroom/workspace-check.sh '
   [ "$got" = "$want" ] || why "scripts in workflow order: $got"
+  OUT=''
+  end_case
+}
+
+# ---------------------------------------------------------------- PR declarations
+
+declaration_run() {
+  local summary="$tmp/summary"
+  : >"$summary"
+  printf '{"pull_request":{"body":%s}}\n' "$2" >"$tmp/event.json"
+  GITHUB_EVENT_PATH="$tmp/event.json" GITHUB_STEP_SUMMARY="$summary" diff_run "$1"
+}
+summary_is() {
+  local want
+  want=$(printf '### PR declarations\n\nProfile: %s\n\nSealed paths changed\n\n%s' "$1" "$2")
+  [ "$(cat "$tmp/summary")" = "$want" ] || why "unexpected PR summary"
+}
+declaration_change() {
+  mkgates "$@"; base_repo
+  put src/a.rs 'changed\n'
+  HEAD=$(commit head)
+}
+t_declarations_optional() {
+  declaration_change
+  GITHUB_EVENT_PATH='' GITHUB_STEP_SUMMARY='' diff_run 'no event needed with neither policy key'
+  diff_passes
+  end_case
+}
+t_declarations_sealed() {
+  declaration_change 'sealed src/a.rs'
+  declaration_run 'sealed path missing from body' '"Profile: Lite"'
+  rc_is 1
+  findings_are 'finding: [sealed] src/a.rs:0: path missing from PR description'
+  summary_is Lite '    src/a.rs'
+  end_case
+}
+t_declarations_listed() {
+  declaration_change 'sealed src/a.rs'
+  declaration_run 'listed sealed file passes without a strict rule' '"- `src/a.rs` (routine)"'
+  diff_passes
+  summary_is undeclared '    src/a.rs'
+  end_case
+}
+t_declarations_null() {
+  declaration_change 'sealed src/' 'strict src/a.rs'
+  declaration_run 'null body is empty for both policy keys' null
+  rc_is 1
+  findings_are 'finding: [sealed] src/a.rs:0: path missing from PR description' \
+    'finding: [strict] src/a.rs:0: PR description must contain Profile: Strict'
+  summary_is undeclared '    src/a.rs'
+  end_case
+}
+t_declarations_delete() {
+  mkgates 'sealed README.md' 'strict README.md'; base_repo
+  git -C "$R" rm -q README.md
+  HEAD=$(commit delete)
+  declaration_run 'deletion needs both declarations' '""'
+  rc_is 1
+  findings_are 'finding: [sealed] README.md:0: path missing from PR description' \
+    'finding: [strict] README.md:0: PR description must contain Profile: Strict'
+  end_case
+}
+t_declarations_rename() {
+  mkgates 'sealed src/' 'exempt src/'; base_repo
+  git -C "$R" mv src/a.rs 'src/b [1].rs'
+  HEAD=$(commit rename)
+  declaration_run 'both ends of an exempt rename must be listed' '"src/b 1.rs"'
+  rc_is 1
+  findings_are 'finding: [sealed] src/a.rs:0: path missing from PR description' \
+    'finding: [sealed] src/b [1].rs:0: path missing from PR description'
+  summary_is undeclared $'    src/a.rs\n    src/b [1].rs'
+  end_case
+}
+t_declarations_directory() {
+  mkgates 'sealed src/' 'sealed README.md'; base_repo
+  put src/nested/new.rs 'new\n'
+  put src2/new.rs 'new\n'
+  put README.md.old 'new\n'
+  HEAD=$(commit additions)
+  declaration_run 'directory covers nested additions and respects path boundaries' '""'
+  rc_is 1
+  findings_are 'finding: [sealed] src/nested/new.rs:0: path missing from PR description'
+  end_case
+}
+t_declarations_strict() {
+  mkgates 'strict src/'; base_repo
+  put src/a.rs 'changed\n'
+  put src/b.rs 'new\n'
+  HEAD=$(commit strict)
+  declaration_run 'Lite lists every strict trigger' '"Profile: Lite"'
+  rc_is 1
+  findings_are 'finding: [strict] src/a.rs:0: PR description must contain Profile: Strict' \
+    'finding: [strict] src/b.rs:0: PR description must contain Profile: Strict'
+  summary_is Lite None
+  end_case
+}
+t_declarations_body() {
+  declaration_change 'strict src/a.rs' 'sealed src/'
+  declaration_run 'Strict with literal multiline shell text passes without execution' \
+    '"Profile: Strict\r\n`touch injected1` $(touch injected2)\n::warning::test\nsrc/a.rs"'
+  diff_passes
+  [ ! -e "$R/injected1" ] && [ ! -e "$R/injected2" ] || why 'body executed'
+  lacks_match 'touch injected|::warning::test'
+  summary_is Strict '    src/a.rs'
+  end_case
+}
+t_declarations_event() {
+  declaration_change 'sealed src/a.rs'
+  declaration_run 'unreadable event fails closed' '{'
+  rc_is 2
+  has_line 'diff-scan: cannot read PR body'
+  end_case
+}
+t_workflow_events() {
+  [ "$own_gates" = 1 ] || return
+  begin 'workflow: edited has its own diff job and cannot replace or cancel deps'
+  local diff="$here/packs/rust/cleanroom-diff.yml" deps="$here/packs/rust/cleanroom-gate.yml"
+  awk '
+    NR == 1 { print "# cleanroom-ai: this repository'"'"'s installed copy of packs/rust/cleanroom-diff.yml."; next }
+    /^  CLEANROOM_CARGO_ROOT: / { print "  CLEANROOM_CARGO_ROOT: packs/rust/fixture  # this repo is not a Rust project; the gate checks the fixture workspace"; next }
+    { print }' "$diff" >"$tmp/want-diff.yml"
+  cmp -s "$tmp/want-diff.yml" "$here/.github/workflows/cleanroom-diff.yml" || why "installed diff workflow differs"
+  grep -Fxq '    types: [opened, synchronize, reopened, edited]' "$diff" || why 'diff events'
+  grep -Fxq '    types: [opened, synchronize, reopened]' "$deps" || why 'deps events'
+  grep -Fxq '  group: cleanroom-diff-${{ github.event.pull_request.number }}' "$diff" || why 'diff group'
+  grep -Fxq '  group: cleanroom-gate-${{ github.event.pull_request.number }}' "$deps" || why 'deps group'
+  grep -q '^  cleanroom-diff:' "$diff" && grep -q '^  cleanroom-deps:' "$deps" || why 'missing job'
+  if grep -q 'cleanroom-deps' "$diff" || grep -Eq 'cleanroom-diff|edited' "$deps"; then why 'job overlap'; fi
+  if grep -Fq 'github.event.pull_request.body' "$diff" "$deps"; then why 'body interpolation'; fi
   OUT=''
   end_case
 }

@@ -1,14 +1,13 @@
-<!-- cleanroom-ai contract v0.1. A working agreement, not an enforcement mechanism. Not legal advice. -->
+<!-- cleanroom-ai contract v2. A working agreement. Not legal advice. -->
 ## Provenance contract
-- Build only from `specs/`, this repository, and dependencies already in the lockfile.
-- Reference implementations and their tests are not inputs. Do not open, fetch, or ask for them.
-- Code, comments, or tests from outside this repo are not inputs either, even when pasted into the chat. Implement from `specs/`.
-- Protected CI rejects: licenses off the allowlist, foreign copyright or SPDX headers in added lines, open GAP markers.
-- Dependencies: add or upgrade one only when the task requires it. Run `cargo deny check licenses sources bans` first.
-  If it fails, do not add the dependency. List every lockfile change in the PR description.
-- Spec gap: when `specs/` does not determine a required behaviour, do not guess and do not fill it from memory.
-  Append to `specs/GAPS.md` only a `## GAP-<nn>` entry with `Status: open` and a one-line `Question:`, nothing about
-  how an original does it. Put `todo!("GAP-<nn>")` at that spot. Keep working on anything the gap does not touch.
-- Do not edit `.github/`, `.cargo/`, `deny.toml`, `rust-toolchain*`, `specs/` (except `GAPS.md`), or this block.
-  Those need a human code owner.
-- End each task with: open GAP ids, dependency changes, or "none".
+- Build from `specs/`, this repository and dependencies already in the lockfile.
+- Reference implementations and their tests are not inputs. Never open, fetch or ask for them.
+- Reject outside code, comments and tests even when pasted into chat. Implement from `specs/`.
+- Protected CI rejects disallowed licenses, foreign copyright or SPDX notices in changed files and open GAP markers.
+- Add or upgrade a dependency only when required. Run `cargo deny check licenses sources bans` first. Stop the addition on failure.
+- Declare `Profile: Lite` or `Profile: Strict` in the PR description and list every lockfile change.
+- List each changed sealed path and its category in the PR. Routine changes may proceed. Stop and ask a human before crossing a hard red line.
+- If `specs/` leaves required behaviour unclear, never guess or rely on memory. Append only a `## GAP-<nn>` entry to `specs/GAPS.md`
+  with `Status: open` and one `Question:` line. Omit original internals. Put `todo!("GAP-<nn>")` there in code and continue unaffected work.
+- Leave `.github/`, `.cargo/`, `deny.toml`, `rust-toolchain*`, `specs/` (except `GAPS.md`) and this block to a human code owner.
+- End each task with open GAP IDs, dependency changes and changed sealed paths. Report "none" for each empty list.
