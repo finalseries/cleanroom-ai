@@ -1,5 +1,7 @@
 # Isolation Recipes
 
+[Write the spec on A](A_SIDE.md) · [Implement on B](B_SIDE.md)
+
 What a model could read while it implemented is the one thing the CI gates cannot see. These recipes
 limit which sources it can reach. No tool here records what a session actually read. Engineering workflow.
 **Not legal advice.**
@@ -15,7 +17,7 @@ Machine A does research and spec writing. Machine B does implementation.
 
 - B has never held a clone, an archive or a package cache of the reference.
 - Only `specs/` crosses, as a pull request to the implementation repository, reviewed with
-  [`SPEC_HANDOFF.md`](SPEC_HANDOFF.md).
+  [the A-side guide](A_SIDE.md).
 - Close the channels between the machines:
   - no shared clipboard (universal clipboard, remote desktop, KVM software);
   - no synced home directory, dotfiles or cloud folders between A and B;
