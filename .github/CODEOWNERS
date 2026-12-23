@@ -23,3 +23,4 @@ rust-toolchain.toml   @yohaneowo
 /packs/rust/prepare-tree.sh     @yohaneowo
 /packs/rust/workspace-check.sh  @yohaneowo
 /packs/rust/CODEOWNERS.example  @yohaneowo
+/packs/redline/                 @yohaneowo

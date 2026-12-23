@@ -18,6 +18,13 @@ Profile: Lite
 <!-- One repository-relative path per line, including deletions and both matched names of a rename.
 Give the routine category or hard red line, the change and any human decision. Write "none" if empty. -->
 
+## Merge and review
+
+- Merged by: <!-- a human, or Lite conditional auto-merge where a maintainer enabled it. Strict work is always merged by a human. -->
+- Independent review: <!-- reviewer or model, reviewed commit SHA, verdict and findings fixed -->
+- Routine changes to spot-check: <!-- or "none" -->
+- Hard red lines: <!-- each finding and the human decision, or "none" -->
+
 ## Tests added in this PR
 
 <!-- List new tests and their results. Include the regression runs and profile checks performed. -->

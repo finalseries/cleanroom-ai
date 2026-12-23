@@ -19,7 +19,8 @@ what a model read or make relicensing a copyleft project safe. **Not legal advic
 
 Both profiles use the same required checks. List every changed `sealed` path
 in the PR. [Routine changes and hard red lines](docs/B_SIDE.md#check-sealed-files-before-editing)
-have different review requirements.
+have different review requirements. A human merges every PR unless a maintainer
+enables [Lite conditional auto-merge](docs/AUTO_MERGE.md). A human always merges Strict work.
 
 ## Install the Rust pack
 

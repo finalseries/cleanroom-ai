@@ -19,6 +19,7 @@ This is an engineering workflow. **Not legal advice.**
 | Gap gate | Searches the head tree outside `specs/` for markers. If present, `specs/GAPS.md` must be a regular UTF-8 file in the template format. Each entry must be resolved with a requirement ID found in the specs. | Correctness of the cited answer. |
 | Dependency gate | Rejects unapproved symlinks and gitlinks. Removes PR Cargo, toolchain and deny configuration. Checks workspace membership, direct path boundaries and cargo-deny licenses, sources and bans under base policy. | Security advisories, truthful license metadata and all transitive path resolution. |
 | Lock delta | Reports changes in package name, version and source. Missing lockfiles count as empty. Read errors, non-regular files and malformed tracked fields fail the job. | Checksums, dependency lists and full TOML validation. |
+| Redline guard, [opt-in](docs/AUTO_MERGE.md) | Changed paths, added lines and falling test counts against base rules. Passes a hit only when a listed approver added the label for that head commit. | Changes no pattern describes, whether the independent review took place and who was behind the approver's account. |
 | Ruleset and CODEOWNERS | With enforcement and separate identities, owned changes need human review and both required checks must pass on an up-to-date branch. | An owner's own token cannot establish that separation. Green checks use the existing policy even when the PR changes it. |
 
 ## Which copyright notices the diff gate reads
@@ -81,6 +82,11 @@ names another license or holder after the closing backtick therefore passes.
 - **Workspace boundary.** Offline metadata uses `--no-deps`. It cannot verify
   the full graph or `[patch]` overrides. The cargo-deny container also sees the
   base checkout, so paths outside the PR tree can resolve there.
+- **Redline guard.** Patterns recognise names and text. Aliased calls, a wrapper around
+  an existing network function, a weaker expected value and most persisted format changes
+  pass. The independent reviewer has to catch them. Text inside NUL bytes or other encodings
+  is left to `cleanroom-diff`. An approval belongs to one label event. Re-running that
+  event's job passes again for the same commit even after the label is removed.
 - **Enforcement.** Without required checks, code-owner review and a separate
   agent identity, the gates are advisory. Review the actual [repository settings](docs/INSTALL.md#protect-the-default-branch)
   and check that workflow changes cannot arrive through an agent's token.
