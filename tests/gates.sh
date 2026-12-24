@@ -1274,7 +1274,9 @@ lock_file() {
     printf 'dependencies = [\n "x",\n "y 1.0.0",\n]\n'
   done
 }
-# lock_case <case> <findings...>: the change from the base lockfile to the one on standard input
+# lock_case <case> <findings...>: the change from the base lockfile to the one on standard input.
+# Feed it with < <(...), not a pipe: a pipe runs it in a subshell, where its verdict is not counted.
+# LOCK_LINE is an output line the case also wants.
 lock_case() {
   local title=$1; shift
   git -C "$R" checkout -q "$BASE"
@@ -1282,6 +1284,7 @@ lock_case() {
   HEAD=$(commit lock)
   redline_run "lock: $title"
   if [ "$#" = 0 ]; then rc_is 0; findings_are; else rc_is 1; rules_hit "$@"; fi
+  [ -z "${LOCK_LINE-}" ] || has_line "$LOCK_LINE"
   end_case
 }
 t_redline_lock() {
@@ -1291,15 +1294,20 @@ t_redline_lock() {
   put Cargo.toml '[package]\nversion = "0.1.0"\n'
   BASE=$(commit base)
   put Cargo.toml '[package]\nversion = "0.2.0"\n'
-  lock_file app:0.2.0 crate-b:0.1.0 serde:1.0.1:reg syn:2.0.0:reg | lock_case "own versions, a new crate of the repository, an updated and a removed package pass"
-  lock_file app:0.1.0 serde:1.0.0:reg syn:1.0.0:reg syn:2.0.0:reg | sed 's/$/\r/' | lock_case "other line endings pass"
-  lock_file app:0.1.0 evil:1.0.0:reg serde:1.0.0:reg | lock_case "a new third-party package" 'dependencies Cargo.lock:13'
-  has_line 'finding: [dependencies] Cargo.lock:13: adds the package evil'
-  lock_file app:0.1.0 serde:1.0.0:git+x | lock_case "a package from another source" 'dependencies Cargo.lock:13'
-  lock_file app:0.1.0 serde:1.0.0 | lock_case "a package replaced by one in the repository" 'dependencies Cargo.lock:13'
-  { lock_file app:0.1.0; printf '\n[[patch.unused]]\nname = "z"\n'; } | lock_case "an unused patch" 'dependencies Cargo.lock:12'
-  { lock_file app:0.1.0; printf '[[ package ]]\nname = "z"\n'; } | lock_case "a form cargo does not write" 'dependencies Cargo.lock:11'
-  { lock_file app:0.1.0 | sed '/^version = "/a "source" = "x"'; } | lock_case "a quoted key" 'dependencies Cargo.lock:7'
+  lock_case "own versions, a new crate of the repository, an updated and a removed package pass" < <(lock_file app:0.2.0 crate-b:0.1.0 serde:1.0.1:reg syn:2.0.0:reg)
+  lock_case "other line endings pass" < <(lock_file app:0.1.0 serde:1.0.0:reg syn:1.0.0:reg syn:2.0.0:reg | sed 's/$/\r/')
+  LOCK_LINE='finding: [dependencies] Cargo.lock:13: adds the package evil' \
+    lock_case "a new third-party package" 'dependencies Cargo.lock:13' < <(lock_file app:0.1.0 evil:1.0.0:reg serde:1.0.0:reg)
+  lock_case "a package from another source" 'dependencies Cargo.lock:13' < <(lock_file app:0.1.0 serde:1.0.0:git+x)
+  lock_case "a package replaced by one in the repository" 'dependencies Cargo.lock:13' < <(lock_file app:0.1.0 serde:1.0.0)
+  lock_case "an unused patch" 'dependencies Cargo.lock:12' < <({ lock_file app:0.1.0; printf '\n[[patch.unused]]\nname = "z"\n'; })
+  lock_case "a form cargo does not write" 'dependencies Cargo.lock:11' < <({ lock_file app:0.1.0; printf '[[ package ]]\nname = "z"\n'; })
+  lock_case "a quoted key" 'dependencies Cargo.lock:7' < <({ lock_file app:0.1.0 | sed '/^version = "/a "source" = "x"'; })
+  local base=$BASE
+  { lock_file app:0.1.0 serde:1.0.0:reg | sed 's/^version = 4$/other = 4/'; } >"$R/Cargo.lock"
+  BASE=$(commit odd)
+  lock_case "an unknown form before the change is reported once, not once for each package" 'dependencies Cargo.lock:0' < <(lock_file app:0.1.0 serde:1.0.0:reg)
+  BASE=$base
   git -C "$R" checkout -q "$BASE"; rm "$R/Cargo.lock"; HEAD=$(commit gone)
   redline_run "lock: a deleted lockfile"
   rc_is 1
