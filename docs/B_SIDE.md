@@ -27,7 +27,7 @@ Sealing and Strict are independent. A hard red line takes priority over routine 
 
 | Category | Action | Changes |
 |---|---|---|
-| Routine | Proceed and list for spot checks | Add a read-only function or submodule, connect components without changing execution order, or update routine test constants for a new page while preserving core assertions. |
+| Routine | Proceed and list for spot checks | Add a read-only function or submodule, connect UI components or adjust styling without changing execution order, add tests, or update routine test constants for a new page while preserving core assertions. |
 | Hard red line | Stop and ask a human before proceeding | Add an external dependency or OS flag, change existing behaviour or a persisted format, delete or weaken a test, or touch data deletion, elevation, system hooks, networking, cryptography or signing. |
 
 For example, list `src/view.rs — routine, added a read-only page count`.
@@ -46,6 +46,12 @@ the marker. Open entries and markers outside `specs/` block the PR.
 - **Every PR** — run the headless suite and every new test in the PR. Record added tests and results.
 - **Before merge or at batch close** — run the full, slower regression suite. Apply the chosen profile's additional checks.
 - **At module completion or before release** — desktop projects use the [Windows smoke checklist](../packs/windows-desktop/SMOKE.md) for real hardware and OS interactions. See [desktop testing](../packs/windows-desktop/DESKTOP_TESTING.md).
+
+## Who merges
+
+A human merges every pull request by default, and every Strict pull request always.
+A maintainer may enable [Lite conditional auto-merge](AUTO_MERGE.md) before work starts.
+The agent then follows the [block added to `AGENTS.md`](../contract/AUTO_MERGE.md).
 
 Both profiles require `cleanroom-diff` and `cleanroom-deps`. For failures, see
 [installation and diagnostics](INSTALL.md#read-a-failure).

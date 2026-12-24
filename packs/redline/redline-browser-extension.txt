@@ -1,0 +1,16 @@
+# cleanroom-ai redline rules for a browser extension. Keys are described in
+# redline-common.txt. Add the paths and hosts that matter in your project.
+
+path dependencies (^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?|\.npmrc|\.yarnrc(\.yml)?|\.pnpmfile\.c?js)$
+# Covers bundler, test runner and extension framework configuration.
+path build-config (^|/)[^/]+\.config\.([cm]?[jt]s|json)$|(^|/)tsconfig[^/]*\.json$
+# Permissions, host permissions, minimum_chrome_version and CSP.
+path permissions (^|/)manifest[^/]*\.(json|[cm]?[jt]s)$
+
+added skipped-test \.(skip|only|fixme|skipIf|runIf)[[:space:]]*\(
+added skipped-test (^|[^A-Za-z0-9_$.])(it|test|describe|suite)(\.[A-Za-z]+)*\.(skip|only|fixme|todo|fails)([^A-Za-z0-9_$]|$)
+added skipped-test (^|[^A-Za-z0-9_$.])(xit|xtest|xdescribe|fit|fdescribe)[[:space:]]*\(
+added network (^|[^A-Za-z0-9_$])(fetch|importScripts)[[:space:]]*\(|XMLHttpRequest|WebSocket|WebTransport|EventSource|sendBeacon
+
+keep removed-test (^|[^A-Za-z0-9_$.])(it|test)(\.[A-Za-z]+)*[[:space:]]*\(
+keep removed-assertion (^|[^A-Za-z0-9_$.])(expect|assert)[A-Za-z0-9_.]*[[:space:]]*\(

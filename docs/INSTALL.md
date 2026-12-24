@@ -72,6 +72,9 @@ and allow the additional workflow path before landing the change.
   after green checks. Verify that its token cannot push workflow changes. Close test
   PRs unmerged and delete the test branches.
 
+For Lite work, [conditional auto-merge](AUTO_MERGE.md) is an opt-in addition that
+replaces the approval on every PR with a third check, `redline-guard`.
+
 ## Read a failure
 
 - **Binding** — `fetch-pr.sh` checks the workflow commit and event head. Wait for
@@ -82,6 +85,8 @@ and allow the additional workflow path before landing the change.
   An edit runs only `cleanroom-diff` and leaves the dependency result in place.
   The step summary lists sealed paths, declared profile and the lock delta.
 - **Gaps** — follow the gap template and remove answered markers. The entire head tree is checked.
+- **Red lines** — with auto-merge installed, a human [reviews and approves](AUTO_MERGE.md#approve-a-hard-red-line)
+  the listed changes. Exit status 2 means a rule file or the event could not be read.
 - **Dependencies** — inspect rejected links, workspace membership and cargo-deny
   output. Correct the tree and push a commit. A body edit cannot resolve this failure.
 

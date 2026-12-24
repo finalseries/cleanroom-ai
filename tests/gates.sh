@@ -1058,6 +1058,200 @@ t_workflow_events() {
   end_case
 }
 
+# ---------------------------------------------------------------- redline guard (opt-in pack)
+
+# The script under test comes from packs/redline, or from <gate-dir> when one is given.
+# The rules are always the ones the pack ships, plus an approver.
+redline_src=$here/packs/redline
+[ "$own_gates" = 1 ] || redline_src=$gates_src
+# mkredline <rule set> [policy lines...]
+mkredline() {
+  RULES=$1
+  shift
+  mkgates "$@"
+  cp "$redline_src/redline-guard.sh" "$here"/packs/redline/redline-*.txt "$G"/
+  printf 'approver The-Owner\n' >>"$G/redline-common.txt"
+}
+# redline_run <case> [<action> <label> <sender> [<event head>]]
+redline_run() {
+  begin "redline-guard: $1"
+  printf '{"action":"%s","label":{"name":"%s"},"sender":{"login":"%s"},"pull_request":{"head":{"sha":"%s"},"user":{"login":"agent"},"labels":[{"name":"redline-approved"}]}}\n' \
+    "${2-opened}" "${3-}" "${4-agent}" "${5-$HEAD}" >"$tmp/event.json"
+  : >"$tmp/summary"
+  GITHUB_EVENT_PATH="$tmp/event.json" GITHUB_STEP_SUMMARY="$tmp/summary" REDLINE_PROJECT=$RULES \
+    run "$G/redline-guard.sh" "$BASE" "$HEAD"
+}
+# rules_hit <rule path:line>...: the findings, in order, without their messages
+rules_hit() {
+  local got want
+  want=$(printf '%s\n' "$@")
+  got=$(printf '%s\n' "$OUT" | sed -n 's/^finding: \[\([a-z-]*\)\] \(.*:[0-9]*\): .*/\1 \2/p')
+  [ "$got" = "$want" ] || why "findings: $got"
+}
+t_redline_routine_rust() {
+  mkredline rust-desktop; newrepo
+  put src/a.rs '#[test]\nfn t() {\n    assert_eq!(pages(), 3);\n}\n'
+  put specs/GAPS.md 'Entries start below.\n'
+  BASE=$(commit base)
+  put src/a.rs '#[test]\nfn t() {\n    assert_eq!(pages(), 4);\n}\npub fn tail(v: &[u8]) -> usize {\n    v.iter().skip(1).count()\n}\nmod view;\n'
+  put specs/GAPS.md 'Entries start below, one each.\n'
+  put $'docs/\xe8\xaf\xb4\xe6\x98\x8e.md' 'plain\n'
+  HEAD=$(commit head)
+  redline_run "routine Rust changes pass: read-only function, submodule, test constant, iterator skip, gap log"
+  rc_is 0
+  findings_are
+  has_line 'redline-guard: passed, no hard red line'
+  end_case
+}
+t_redline_routine_extension() {
+  mkredline browser-extension; base_repo
+  put src/view.ts 'export const refetch = () => refetch();\nfitAddon.fit();\n/x/.test(name);\n'
+  put src/view.test.ts "test('new page', () => { expect(1).toBe(1) })\n"
+  HEAD=$(commit head)
+  redline_run "routine extension changes pass: UI code and a new test"
+  rc_is 0
+  findings_are
+  end_case
+}
+t_redline_common_paths() {
+  mkredline rust-desktop; newrepo
+  local spec=$'specs/\xe8\xa7\x84\xe6\xa0\xbc/SPEC.md'
+  put "$spec" 'v1\n'
+  put tests/old.rs 'fn helper() {}\n'
+  put .github/workflows/ci.yml 'on: push\n'
+  BASE=$(commit base)
+  put "$spec" 'v2\n'
+  mkdir -p "$R/src" && git -C "$R" mv tests/old.rs src/old.rs
+  rm "$R/.github/workflows/ci.yml"
+  put AGENTS.md 'new rules\n'
+  put .gitattributes '*.rs -diff\n'
+  put tools/Cleanroom-check.sh 'exit 0\n'
+  HEAD=$(commit head)
+  redline_run "spec with a non-ASCII path, CI, agent rules, gate scripts and a test renamed away are hard red lines"
+  rc_is 1
+  rules_hit 'git-config .gitattributes:0' 'ci-and-gates .github/workflows/ci.yml:0' 'agent-rules AGENTS.md:0' \
+    "sealed-spec $spec:0" 'deleted-test tests/old.rs:0' 'ci-and-gates tools/Cleanroom-check.sh:0'
+  end_case
+}
+t_redline_rust() {
+  mkredline rust-desktop; newrepo
+  put src/a.rs '#[test]\nfn one() {\n    assert!(true);\n}\n#[tokio::test]\nasync fn two() {\n    assert_eq!(1, 1);\n}\n'
+  BASE=$(commit base)
+  put src/a.rs '#[test]\n#[ignore = "slow"]\nfn one() {\n    assert!(true);\n}\n'
+  put src/b.rs '\n#[cfg_attr(windows, ignore)]\n++ TcpStream\n'
+  put Cargo.lock 'version = 4\n'
+  put setup/app.iss '[Setup]\n'
+  put setup/sign.ps1 'x\n'
+  put setup/design.ps1 'x\n'
+  HEAD=$(commit head)
+  redline_run "Rust rules: ignored and removed inline tests, lockfile, installer, signing, network"
+  rc_is 1
+  rules_hit 'dependencies Cargo.lock:0' 'installer-and-manifest setup/app.iss:0' 'signing setup/sign.ps1:0' \
+    'skipped-test src/a.rs:2' 'removed-test src/a.rs:0' 'removed-assertion src/a.rs:0' \
+    'skipped-test src/b.rs:2' 'network src/b.rs:3'
+  has_line '::error file=src/a.rs,line=2,title=cleanroom skipped-test::added a line this rule covers'
+  end_case
+}
+t_redline_extension() {
+  mkredline browser-extension; newrepo
+  put src/a.test.ts "it('a', () => {\n  expect(1).toBe(1)\n  expect(2).toBe(2)\n})\n"
+  BASE=$(commit base)
+  put src/a.test.ts "it.skip('a', () => {\n  expect(1).toBe(1)\n})\n"
+  put public/manifest.json '{}\n'
+  put package.json '{}\n'
+  put wxt.config.ts 'export default {}\n'
+  put src/b.ts 'const r = await fetch(url)\n'
+  HEAD=$(commit head)
+  redline_run "extension rules: skipped test, removed assertion, manifest, dependencies, build config, network"
+  rc_is 1
+  rules_hit 'dependencies package.json:0' 'permissions public/manifest.json:0' \
+    'skipped-test src/a.test.ts:1' 'skipped-test src/a.test.ts:1' 'removed-assertion src/a.test.ts:0' \
+    'network src/b.ts:1' 'build-config wxt.config.ts:0'
+  end_case
+}
+t_redline_strict() {
+  mkredline rust-desktop 'strict src/hooks/'; base_repo
+  put src/hooks/k.rs 'fn k() {}\n'
+  HEAD=$(commit head)
+  redline_run "a Strict path is always a hard red line"
+  rc_is 1
+  rules_hit 'strict src/hooks/k.rs:0'
+  end_case
+}
+t_redline_secret() {
+  mkredline rust-desktop; base_repo
+  local key; key="gh""p_$(printf 'a%.0s' {1..36})"
+  put src/k.rs "const K: &str = \"$key\";\n"
+  HEAD=$(commit head)
+  redline_run "a credential is reported by place only and never printed"
+  rc_is 1
+  rules_hit 'secret src/k.rs:1'
+  if printf '%s' "$OUT$(cat "$tmp/summary")" | grep -Fq "$key"; then why 'credential printed'; fi
+  end_case
+}
+redline_change() { mkredline rust-desktop; base_repo; put Cargo.toml '[package]\n'; HEAD=$(commit head); }
+t_redline_approved() {
+  redline_change
+  redline_run "an approver adding the label passes this head and still lists the red line" labeled redline-approved the-owner
+  rc_is 0
+  has_line 'finding: [dependencies] Cargo.toml:0: changed a protected path'
+  has_line "redline-guard: approved by the-owner for head $HEAD"
+  lacks_match '^::error'
+  end_case
+}
+t_redline_label_rejected() {
+  redline_change
+  redline_run "the label added by the agent does not approve" labeled redline-approved agent
+  rc_is 1
+  has_line 'redline-guard: redline-approved was added by agent, who is not an approver in redline-common.txt'
+  end_case
+  redline_run "a push after approval blocks again although the label is still there" synchronize '' the-owner
+  rc_is 1
+  end_case
+  redline_run "another label added by an approver does not approve" labeled bug the-owner
+  rc_is 1
+  end_case
+  redline_run "removing the label does not approve" unlabeled redline-approved the-owner
+  rc_is 1
+  end_case
+  redline_run "an event for another head is an error" labeled redline-approved the-owner "$BASE"
+  rc_is 2
+  end_case
+}
+t_redline_no_approver() {
+  redline_change
+  cp "$here/packs/redline/redline-common.txt" "$G/"
+  redline_run "the shipped rules name no approver, so nobody can approve" labeled redline-approved the-owner
+  rc_is 1
+  has_line 'redline-guard: redline-common.txt names no approver, so no label can approve'
+  end_case
+}
+t_redline_bad_rules() {
+  redline_change
+  printf 'path broken (\n' >>"$G/redline-rust-desktop.txt"
+  redline_run "an invalid regular expression fails closed"
+  rc_is 2
+  has_line "redline-guard: invalid regular expression in 'path broken ('"
+  end_case
+  RULES=missing
+  redline_run "an unknown rule set fails closed"
+  rc_is 2
+  has_line 'redline-guard: redline-missing.txt not found next to the script'
+  end_case
+}
+t_redline_workflow() {
+  [ "$own_gates" = 1 ] || return
+  begin "redline-guard: the workflow runs from the base, on label events, and cannot be skipped"
+  local wf="$here/packs/redline/redline-guard.yml"
+  grep -Eq '^  pull_request_target:' "$wf" || why 'event'
+  grep -Fxq '    types: [opened, synchronize, reopened, labeled, unlabeled]' "$wf" || why 'event types'
+  if grep -Eq '^[[:space:]]*(-[[:space:]]*)?if:' "$wf"; then why 'a condition could skip the required job'; fi
+  if grep -Eq 'github\.event\.(label|sender|pull_request\.(title|body|labels|head\.ref))' "$wf"; then why 'untrusted interpolation'; fi
+  [ "$(grep -o 'actions/checkout@[0-9a-f]*' "$wf")" = "$(grep -o 'actions/checkout@[0-9a-f]*' "$here/packs/rust/cleanroom-diff.yml")" ] || why 'checkout pin'
+  OUT=''
+  end_case
+}
+
 # ---------------------------------------------------------------- run
 
 printf 'gate tests: scripts from %s\n' "$gates_src"
@@ -1066,6 +1260,7 @@ for t in $(declare -F | awk '$3 ~ /^t_/ { print $3 }'); do
   case " ${ws_cases[*]} " in
     *" $t "*) if [ "$have_cargo" != 1 ]; then skip "dependency job: $t" "needs cargo and jq"; continue; fi ;;
   esac
+  case "$t" in t_redline_*) if [ ! -f "$redline_src/redline-guard.sh" ]; then skip "redline-guard: $t" "not installed"; continue; fi ;; esac
   "$t"
 done
 printf '\n%s passed, %s failed, %s skipped\n' "$passed" "$failed" "$skipped"

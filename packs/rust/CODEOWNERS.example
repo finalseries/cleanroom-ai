@@ -18,3 +18,4 @@ rust-toolchain.toml   @owner
 /contract/                      @owner
 /packs/rust/cleanroom-gate.yml  @owner
 /packs/rust/cleanroom-diff.yml  @owner
+/packs/redline/                 @owner
