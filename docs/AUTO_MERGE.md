@@ -31,6 +31,13 @@ CI enforces the part a pattern can recognise:
 Add `path` lines for what no pattern can know: the files that define persisted formats,
 data deletion, hooks and signing in your project. The guard reads added lines and paths,
 so it also stops some harmless changes. Approve those, or have a code owner narrow the rule.
+When most pull requests stop, these keys stop fewer of them. The shipped rule sets do not use them:
+
+- `lock` in place of a `path` rule for `Cargo.toml` and `Cargo.lock` stops only a new third-party package or a new source.
+  Take both files out of `CODEOWNERS` too, or they still wait for their owner.
+- `keep-total` in place of `keep` lets tests and assertions move between files. Add `keep-total-files` for
+  your source files, or a line in a document counts too.
+- `release` in place of `path` lists the change in the job and lets it merge. Use it only if a human reads the list before each release.
 
 ## Install
 

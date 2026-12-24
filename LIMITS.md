@@ -89,6 +89,9 @@ names another license or holder after the closing backtick therefore passes.
   under `tests/` that shipped code includes, passes that rule. Text inside NUL bytes or other encodings
   is left to `cleanroom-diff`. An approval belongs to one label event. Re-running that
   event's job passes again for the same commit even after the label is removed.
+  `keep-total` counts lines, so a new trivial test makes up for a deleted one. `lock` does not see
+  third-party code copied into the repository, or a new version of a known package. A `release`
+  line stops nothing: it is only as good as the review before the release.
 - **Enforcement.** Without required checks, code-owner review and a separate
   agent identity, the gates are advisory. Review the actual [repository settings](docs/INSTALL.md#protect-the-default-branch)
   and check that workflow changes cannot arrive through an agent's token.
