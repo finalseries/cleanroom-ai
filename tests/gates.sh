@@ -1169,6 +1169,18 @@ t_redline_extension() {
     'network src/b.ts:1' 'build-config wxt.config.ts:0'
   end_case
 }
+t_redline_file_to_directory() {
+  mkredline rust-desktop; newrepo
+  put src/net 'plain\n'
+  BASE=$(commit base)
+  rm "$R/src/net"
+  put src/net/tcp.rs 'use std::net::TcpStream;\n'
+  HEAD=$(commit head)
+  redline_run "a file replaced by a directory: an added line is reported once, in the file that holds it"
+  rc_is 1
+  rules_hit 'network src/net/tcp.rs:1'
+  end_case
+}
 t_redline_strict() {
   mkredline rust-desktop 'strict src/hooks/'; base_repo
   put src/hooks/k.rs 'fn k() {}\n'
