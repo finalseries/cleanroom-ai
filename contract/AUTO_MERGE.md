@@ -25,7 +25,7 @@ A human enabled this for `Profile: Lite` pull requests to `main`. A human merges
    `git worktree remove <path>` and `git branch -D <branch>`, then delete the remote branch if it is still there.
 
 **When `redline-guard` fails, stop.** Report each finding, why the change needs it and a short diff summary, then wait for a human.
-Only a human reviews a hard red line and adds `redline-approved`. Each later push needs that approval again.
+Only a human reviews a hard red line and adds `redline-approved`. Each later push or label change needs that approval again.
 
 Leave these to a human in every case: adding `redline-approved`, merging with `--admin`, creating release tags or releases,
 and any change that hides a red line from the guard or weakens a check. Splitting or rewording a change to pass counts as hiding it.
