@@ -1171,6 +1171,7 @@ t_redline_not_test_code() {
   put src/a.rs 'fn a() {}\n'
   BASE=$(commit base)
   put src/after.rs '#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn b(s: TcpStream) {}\n'
+  put src/attribute.rs '#[cfg(test)]\n#[allow(a)] fn t() {} #[allow(b)]\nmod net {\n    use std::net::TcpStream;\n}\n'
   put src/feature.rs '#[cfg(not(test))]\nmod net {\n    fn b(s: TcpStream) {}\n}\n'
   put src/indented.rs '#[cfg(test)]\nmod tests {\n    fn t() {}\n    }\npub fn b() {\n    TcpStream::connect(A);\n}\n'
   put src/one.rs '#[cfg(test)]\nmod tests { fn t() {} } mod net {\n    use std::net::TcpStream;\n}\n'
@@ -1181,21 +1182,21 @@ t_redline_not_test_code() {
   HEAD=$(commit head)
   redline_run "network code outside a test module, or where the layout is unclear, is a hard red line"
   rc_is 1
-  rules_hit 'network src/after.rs:5' 'network src/feature.rs:3' 'network src/indented.rs:6' 'network src/one.rs:3' \
-    'network src/outline.rs:4' 'network src/tests/net.rs:1' 'network src/use.rs:4' 'network tests/run.sh:1'
+  rules_hit 'network src/after.rs:5' 'network src/attribute.rs:4' 'network src/feature.rs:3' 'network src/indented.rs:6' \
+    'network src/one.rs:3' 'network src/outline.rs:4' 'network src/tests/net.rs:1' 'network src/use.rs:4' 'network tests/run.sh:1'
   end_case
 }
 t_redline_test_code_shipped() {
   mkredline rust-desktop; newrepo
-  put src/a.rs '#[cfg(test)]\nmod net {\n    fn b(s: TcpStream) {}\n}\n'
+  put src/a.rs 'fn a(s: TcpStream) {}\n#[cfg(test)]\nmod net {\n    fn b(s: TcpStream) {}\n}\n'
   put tests/b.rs 'use std::net::TcpStream;\n'
   BASE=$(commit base)
   put src/a.rs 'mod net {\n    fn b(s: TcpStream) {}\n}\n'
   mkdir -p "$R/src" && git -C "$R" mv tests/b.rs src/b.rs
   HEAD=$(commit head)
-  redline_run "test code that becomes shipped code is a hard red line, also without an added line"
+  redline_run "test code that becomes shipped code is a hard red line, also when the same file loses a network line"
   rc_is 1
-  rules_hit 'network src/a.rs:0' 'network src/b.rs:1' 'deleted-test tests/b.rs:0'
+  rules_hit 'network src/a.rs:2' 'network src/b.rs:1' 'deleted-test tests/b.rs:0'
   end_case
 }
 t_redline_test_code_other_rules() {
