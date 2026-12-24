@@ -1152,6 +1152,62 @@ t_redline_rust() {
   has_line '::error file=src/a.rs,line=2,title=cleanroom skipped-test::added a line this rule covers'
   end_case
 }
+t_redline_test_code() {
+  mkredline rust-desktop; newrepo
+  put src/a.rs 'fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn server(s: TcpStream) {}\n}\n'
+  put src/crlf.rs 'fn a() {}\r\n'
+  BASE=$(commit base)
+  put src/a.rs 'fn a() {}\n\n#[cfg(test)]\n#[allow(dead_code)]\npub(super) mod tests {\n    const T: &str = "\nplain text";\n    pub fn server(s: TcpStream) {}\n}\n'
+  put src/crlf.rs 'fn a() {}\r\n#[cfg(test)]\r\nmod tests {\r\n    use std::net::TcpListener;\r\n}\r\n'
+  put crates/x/tests/server.rs 'use std::net::TcpListener;\n'
+  HEAD=$(commit head)
+  redline_run "network code in an inline test module or an integration test passes"
+  rc_is 0
+  findings_are
+  end_case
+}
+t_redline_not_test_code() {
+  mkredline rust-desktop; newrepo
+  put src/a.rs 'fn a() {}\n'
+  BASE=$(commit base)
+  put src/after.rs '#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn b(s: TcpStream) {}\n'
+  put src/feature.rs '#[cfg(not(test))]\nmod net {\n    fn b(s: TcpStream) {}\n}\n'
+  put src/indented.rs '#[cfg(test)]\nmod tests {\n    fn t() {}\n    }\npub fn b() {\n    TcpStream::connect(A);\n}\n'
+  put src/one.rs '#[cfg(test)]\nmod tests { fn t() {} } mod net {\n    use std::net::TcpStream;\n}\n'
+  put src/outline.rs '#[cfg(test)]\nmod tests;\nmod net {\n    use std::net::TcpStream;\n}\n'
+  put src/tests/net.rs 'use std::net::TcpStream;\n'
+  put src/use.rs '#[cfg(test)]\nuse a::b;\nmod net {\n    use std::net::TcpStream;\n}\n'
+  put tests/run.sh 'TcpStream\n'
+  HEAD=$(commit head)
+  redline_run "network code outside a test module, or where the layout is unclear, is a hard red line"
+  rc_is 1
+  rules_hit 'network src/after.rs:5' 'network src/feature.rs:3' 'network src/indented.rs:6' 'network src/one.rs:3' \
+    'network src/outline.rs:4' 'network src/tests/net.rs:1' 'network src/use.rs:4' 'network tests/run.sh:1'
+  end_case
+}
+t_redline_test_code_shipped() {
+  mkredline rust-desktop; newrepo
+  put src/a.rs '#[cfg(test)]\nmod net {\n    fn b(s: TcpStream) {}\n}\n'
+  put tests/b.rs 'use std::net::TcpStream;\n'
+  BASE=$(commit base)
+  put src/a.rs 'mod net {\n    fn b(s: TcpStream) {}\n}\n'
+  mkdir -p "$R/src" && git -C "$R" mv tests/b.rs src/b.rs
+  HEAD=$(commit head)
+  redline_run "test code that becomes shipped code is a hard red line, also without an added line"
+  rc_is 1
+  rules_hit 'network src/a.rs:0' 'network src/b.rs:1' 'deleted-test tests/b.rs:0'
+  end_case
+}
+t_redline_test_code_other_rules() {
+  mkredline rust-desktop; base_repo
+  local key; key="gh""p_$(printf 'a%.0s' {1..36})"
+  put src/a.rs "pub fn a() -> u8 {\n    1\n}\n#[cfg(test)]\nmod tests {\n    #[ignore]\n    const K: &str = \"$key\";\n    fn t() { SetWindowsHookExW(); }\n}\n"
+  HEAD=$(commit head)
+  redline_run "every other rule still covers test code"
+  rc_is 1
+  rules_hit 'secret src/a.rs:7' 'skipped-test src/a.rs:6' 'system-hook src/a.rs:8'
+  end_case
+}
 t_redline_extension() {
   mkredline browser-extension; newrepo
   put src/a.test.ts "it('a', () => {\n  expect(1).toBe(1)\n  expect(2).toBe(2)\n})\n"

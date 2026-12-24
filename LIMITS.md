@@ -84,7 +84,9 @@ names another license or holder after the closing backtick therefore passes.
   base checkout, so paths outside the PR tree can resolve there.
 - **Redline guard.** Patterns recognise names and text. Aliased calls, a wrapper around
   an existing network function, a weaker expected value and most persisted format changes
-  pass. The independent reviewer has to catch them. Text inside NUL bytes or other encodings
+  pass. The independent reviewer has to catch them. An `added-code` rule tells Rust test code
+  by its path and layout and does not parse it. Shipped code laid out as a test module, or a file
+  under `tests/` that shipped code includes, passes that rule. Text inside NUL bytes or other encodings
   is left to `cleanroom-diff`. An approval belongs to one label event. Re-running that
   event's job passes again for the same commit even after the label is removed.
 - **Enforcement.** Without required checks, code-owner review and a separate

@@ -26,7 +26,7 @@ CI enforces the part a pattern can recognise:
 |---|---|
 | Every project: [redline-common.txt](../packs/redline/redline-common.txt) | `strict` paths, `specs/` except `GAPS.md`, `.github/` and gate scripts, agent rules, git configuration, key files and credentials, deleted or renamed test files |
 | [redline-browser-extension.txt](../packs/redline/redline-browser-extension.txt) | Package manifests and lockfiles, build and test configuration, the extension manifest, skipped or removed tests and assertions, new network calls |
-| [redline-rust-desktop.txt](../packs/redline/redline-rust-desktop.txt) | Cargo files, build scripts and toolchain, installers, Windows manifests and signing scripts, ignored or removed tests and assertions, system hooks, elevation, new network calls |
+| [redline-rust-desktop.txt](../packs/redline/redline-rust-desktop.txt) | Cargo files, build scripts and toolchain, installers, Windows manifests and signing scripts, ignored or removed tests and assertions, system hooks, elevation, new network calls outside test code |
 
 Add `path` lines for what no pattern can know: the files that define persisted formats,
 data deletion, hooks and signing in your project. The guard reads added lines and paths,
