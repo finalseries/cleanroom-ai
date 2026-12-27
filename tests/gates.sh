@@ -16,6 +16,7 @@
 #
 # Cases marked [linux] need real symlinks on disk and are skipped elsewhere.
 # Cases that run cargo need cargo and jq and are skipped when either is missing.
+# The redline-guard cases need jq; a curl of their own stands in for the GitHub API.
 # Strings the gates look for are built at run time, so this file passes them.
 set -uo pipefail
 export LC_ALL=C
@@ -1072,13 +1073,59 @@ mkredline() {
   cp "$redline_src/redline-guard.sh" "$here"/packs/redline/redline-*.txt "$G"/
   printf 'approver The-Owner\n' >>"$G/redline-common.txt"
 }
+# The guard reads the reviews of the pull request with curl. A curl of our own on PATH
+# answers the reviews endpoint of the GitHub API from $tmp/api/reviews.json, one page at
+# a time like GitHub does, and logs each request. $tmp/api/mode is ok, error (HTTP 500),
+# garbage (HTTP 200 with text that is not JSON) or down (curl cannot connect).
+mkdir -p "$tmp/api" "$tmp/bin"
+cat >"$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -u
+out='' url='' auth=0
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift ;;
+    -w | --max-time) shift ;;
+    -H) case $2 in 'Authorization: Bearer '?*) auth=1 ;; esac; shift ;;
+    -*) ;;
+    *) url=$1 ;;
+  esac
+  shift
+done
+printf '%s\n' "$url" >>"$FAKE_API/requests"
+answer() { printf '%s' "$2" >"$out"; printf '%s' "$1"; exit 0; }
+mode=$(cat "$FAKE_API/mode")
+[ "$mode" != down ] || { printf '000'; exit 7; }
+[ "$auth" = 1 ] || answer 401 '{"message":"Requires authentication"}'
+[[ $url =~ ^"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/7/reviews?per_page="([0-9]+)"&page="([0-9]+)$ ]] ||
+  answer 404 '{"message":"Not Found"}'
+case $mode in
+  error) answer 500 '{"message":"boom"}' ;;
+  garbage) answer 200 '<html>not json</html>' ;;
+  ok) ;;
+  *) answer 500 '{"message":"unknown mode"}' ;;
+esac
+jq --argjson n "${BASH_REMATCH[1]}" --argjson p "${BASH_REMATCH[2]}" '.[($p - 1) * $n:$p * $n]' "$FAKE_API/reviews.json" >"$out" || exit 1
+printf '200'
+EOF
+chmod +x "$tmp/bin/curl"
+# api_reviews <jq program for the list>: review(id; state; login; commit) is defined for it.
+api_reviews() {
+  jq -n "def review(id; state; login; commit): {id: id, state: state, user: {login: login}, commit_id: commit}; $1" >"$tmp/api/reviews.json"
+}
+api_mode() { printf '%s' "$1" >"$tmp/api/mode"; }
+api_requests() { wc -l <"$tmp/api/requests" | tr -d ' '; }
+api_reviews '[]'; api_mode ok
 # redline_run <case> [<action> <label> <sender> [<event head>]]
+# TOKEN=<value> replaces the test token, TOKEN= leaves the guard without one.
 redline_run() {
   begin "redline-guard: $1"
-  printf '{"action":"%s","label":{"name":"%s"},"sender":{"login":"%s"},"pull_request":{"head":{"sha":"%s"},"user":{"login":"agent"},"labels":[{"name":"redline-approved"}]}}\n' \
+  printf '{"action":"%s","label":{"name":"%s"},"sender":{"login":"%s"},"pull_request":{"number":7,"head":{"sha":"%s"},"user":{"login":"agent"},"labels":[{"name":"redline-approved"}]}}\n' \
     "${2-opened}" "${3-}" "${4-agent}" "${5-$HEAD}" >"$tmp/event.json"
-  : >"$tmp/summary"
+  : >"$tmp/summary"; : >"$tmp/api/requests"
   GITHUB_EVENT_PATH="$tmp/event.json" GITHUB_STEP_SUMMARY="$tmp/summary" REDLINE_PROJECT=$RULES \
+    GITHUB_TOKEN="${TOKEN-test-token}" GITHUB_REPOSITORY=example/repo GITHUB_API_URL=http://api.invalid \
+    GITHUB_RUN_ID=424242 FAKE_API="$tmp/api" PATH="$tmp/bin:$PATH" \
     run "$G/redline-guard.sh" "$BASE" "$HEAD"
 }
 # rules_hit <rule path:line>...: the findings, in order, without their messages
@@ -1097,10 +1144,13 @@ t_redline_routine_rust() {
   put specs/GAPS.md 'Entries start below, one each.\n'
   put $'docs/\xe8\xaf\xb4\xe6\x98\x8e.md' 'plain\n'
   HEAD=$(commit head)
-  redline_run "routine Rust changes pass: read-only function, submodule, test constant, iterator skip, gap log"
+  api_mode down
+  TOKEN= redline_run "routine Rust changes pass: read-only function, submodule, test constant, iterator skip, gap log"
   rc_is 0
   findings_are
   has_line 'redline-guard: passed, no hard red line'
+  [ "$(api_requests)" = 0 ] || why 'the reviews were read although there is no red line'
+  api_mode ok
   end_case
 }
 t_redline_routine_extension() {
@@ -1365,40 +1415,158 @@ t_redline_secret() {
   end_case
 }
 redline_change() { mkredline rust-desktop; base_repo; put Cargo.toml '[package]\n'; HEAD=$(commit head); }
-t_redline_approved() {
-  redline_change
-  redline_run "an approver adding the label passes this head and still lists the red line" labeled redline-approved the-owner
+# approved_by <login>: the run passed on that approval and still lists the red line.
+approved_by() {
   rc_is 0
   has_line 'finding: [dependencies] Cargo.toml:0: changed a protected path'
-  has_line "redline-guard: approved by the-owner for head $HEAD"
+  has_line "redline-guard: approved by $1 for head $HEAD"
   lacks_match '^::error'
+  grep -Fxq "Approved by $1 for $HEAD." "$tmp/summary" || why 'summary lacks the approval'
+}
+# blocked [<latest review> <its commit>]: the run failed, lists the red line and tells how to approve.
+blocked() {
+  rc_is 1
+  has_line 'finding: [dependencies] Cargo.toml:0: changed a protected path'
+  has_line '::error file=Cargo.toml,title=cleanroom dependencies::changed a protected path'
+  has_line "redline-guard: BLOCKED until an approver approves head $HEAD; after the approval, rerun this run: gh run rerun 424242 --failed"
+  [ "$#" -eq 0 ] || has_line "redline-guard: the latest review by the-owner is $1 for commit $2, not an approval of head $HEAD"
+  lacks_match 'approved by'
+}
+t_redline_approved() {
+  redline_change
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "an approver's approval of this head passes and still lists the red line" synchronize
+  approved_by the-owner
+  [ "$(api_requests)" = 1 ] || why "$(api_requests) requests for one page of reviews"
+  end_case
+  api_reviews "[review(1; \"APPROVED\"; \"The-Owner\"; \"$HEAD\")]"
+  redline_run "the approver's login matches in any letter case"
+  approved_by the-owner
+  end_case
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\"), review(2; \"COMMENTED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "a comment after the approval leaves it standing"
+  approved_by the-owner
+  end_case
+  api_reviews "[review(1; \"CHANGES_REQUESTED\"; \"the-owner\"; \"$BASE\"), review(2; \"APPROVED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "an approval after a request for changes counts"
+  approved_by the-owner
+  end_case
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\"), review(2; \"COMMENTED\"; \"the-owner\"; null), review(3; \"APPROVED\"; \"agent\"; \"$HEAD\")]"
+  redline_run "a review without a commit or by another account does not disturb the approval"
+  approved_by the-owner
   end_case
 }
-t_redline_label_rejected() {
+t_redline_not_approved() {
   redline_change
-  redline_run "the label added by the agent does not approve" labeled redline-approved agent
-  rc_is 1
-  has_line 'redline-guard: redline-approved was added by agent, who is not an approver in redline-common.txt'
+  api_reviews '[]'
+  redline_run "no review at all blocks"
+  blocked
+  grep -Fq "approves $HEAD once" "$tmp/summary" || why 'summary does not say how to approve'
+  grep -Fq 'gh run rerun 424242 --failed' "$tmp/summary" || why 'summary does not say how to rerun'
   end_case
-  redline_run "a push after approval blocks again although the label is still there" synchronize '' the-owner
-  rc_is 1
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$BASE\")]"
+  redline_run "an approval of an older commit does not cover this head" synchronize
+  blocked APPROVED "$BASE"
   end_case
-  redline_run "another label added by an approver does not approve" labeled bug the-owner
-  rc_is 1
+  api_reviews "[review(1; \"APPROVED\"; \"agent\"; \"$HEAD\")]"
+  redline_run "an approval by the agent account, which is not an approver, does not approve"
+  blocked
   end_case
-  redline_run "removing the label does not approve" unlabeled redline-approved the-owner
-  rc_is 1
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\"), review(2; \"CHANGES_REQUESTED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "changes requested after the approval take it back"
+  blocked CHANGES_REQUESTED "$HEAD"
   end_case
-  redline_run "an event for another head is an error" labeled redline-approved the-owner "$BASE"
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\"), review(2; \"DISMISSED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "a dismissed approval does not approve"
+  blocked DISMISSED "$HEAD"
+  end_case
+  api_reviews "[review(1; \"COMMENTED\"; \"the-owner\"; \"$HEAD\"), review(2; \"PENDING\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "a comment or a pending review by the approver does not approve"
+  blocked
+  end_case
+  api_reviews "[review(2; \"DISMISSED\"; \"the-owner\"; \"$HEAD\"), review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "reviews are taken in the order of their ids, not of the list"
+  blocked DISMISSED "$HEAD"
+  end_case
+  api_reviews '[]'
+  redline_run "the old redline-approved label added by an approver does not approve" labeled redline-approved the-owner
+  blocked
+  end_case
+}
+t_redline_pages() {
+  redline_change
+  api_reviews "[range(1; 151) | review(.; \"COMMENTED\"; \"someone\"; \"$HEAD\")] + [review(151; \"APPROVED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "an approval on the second page of reviews is found"
+  approved_by the-owner
+  [ "$(api_requests)" = 2 ] || why "$(api_requests) requests for two pages of reviews"
+  end_case
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\")] + [range(2; 102) | review(.; \"COMMENTED\"; \"someone\"; \"$HEAD\")] + [review(102; \"DISMISSED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "a dismissal on the second page takes back an approval on the first"
+  blocked DISMISSED "$HEAD"
+  [ "$(api_requests)" = 2 ] || why "$(api_requests) requests for two pages of reviews"
+  end_case
+  api_reviews "[range(1; 101) | review(.; \"COMMENTED\"; \"someone\"; \"$HEAD\")]"
+  redline_run "a full first page is followed by a read of the empty second page"
+  blocked
+  [ "$(api_requests)" = 2 ] || why "$(api_requests) requests, want 2"
+  end_case
+}
+t_redline_api_errors() {
+  redline_change
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\")]"
+  api_mode error
+  redline_run "an HTTP error from the reviews API fails closed"
   rc_is 2
+  has_line 'redline-guard: cannot read page 1 of the reviews: HTTP status 500'
+  lacks_match 'approved by'
+  end_case
+  api_mode garbage
+  redline_run "an answer that is not a list of reviews fails closed"
+  rc_is 2
+  has_line 'redline-guard: page 1 of the reviews is not a list of reviews'
+  end_case
+  api_mode down
+  redline_run "an unreachable API fails closed"
+  rc_is 2
+  has_line 'redline-guard: cannot read page 1 of the reviews: curl exited with status 7'
+  end_case
+  api_mode ok
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\"), {id: 2, state: 7}]"
+  redline_run "a review with a state that is not a string fails closed"
+  rc_is 2
+  has_line 'redline-guard: page 1 of the reviews is not a list of reviews'
+  end_case
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\"), review(2; \"SOMETHING_NEW\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "an unknown review state fails closed"
+  rc_is 2
+  has_line 'redline-guard: unknown review state SOMETHING_NEW'
+  end_case
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\")]"
+  TOKEN= redline_run "without GITHUB_TOKEN the reviews cannot be read, so nothing is approved"
+  rc_is 2
+  has_line 'redline-guard: GITHUB_TOKEN is required to read the reviews'
+  [ "$(api_requests)" = 0 ] || why 'a request went out without a token'
+  end_case
+  redline_run "an event for another head is an error" synchronize '' agent "$BASE"
+  rc_is 2
+  has_line "redline-guard: the event is not for head $HEAD"
+  end_case
+  printf '{"action":"synchronize","pull_request":{"head":{"sha":"%s"}}}\n' "$HEAD" >"$tmp/event.json"
+  begin "redline-guard: an event without a pull request number is an error"
+  GITHUB_EVENT_PATH="$tmp/event.json" GITHUB_STEP_SUMMARY="$tmp/summary" REDLINE_PROJECT=$RULES \
+    GITHUB_TOKEN=test-token GITHUB_REPOSITORY=example/repo GITHUB_API_URL=http://api.invalid \
+    FAKE_API="$tmp/api" PATH="$tmp/bin:$PATH" run "$G/redline-guard.sh" "$BASE" "$HEAD"
+  rc_is 2
+  has_line 'redline-guard: the event has no pull request number'
   end_case
 }
 t_redline_no_approver() {
   redline_change
   cp "$here/packs/redline/redline-common.txt" "$G/"
-  redline_run "the shipped rules name no approver, so nobody can approve" labeled redline-approved the-owner
-  rc_is 1
-  has_line 'redline-guard: redline-common.txt names no approver, so no label can approve'
+  api_reviews "[review(1; \"APPROVED\"; \"the-owner\"; \"$HEAD\")]"
+  redline_run "the shipped rules name no approver, so nobody can approve"
+  blocked
+  has_line 'redline-guard: redline-common.txt names no approver, so no review can approve'
   end_case
 }
 t_redline_bad_rules() {
@@ -1416,10 +1584,14 @@ t_redline_bad_rules() {
 }
 t_redline_workflow() {
   [ "$own_gates" = 1 ] || return
-  begin "redline-guard: the workflow runs from the base, on label events, and cannot be skipped"
+  begin "redline-guard: the workflow runs from the base, reads the reviews and cannot be skipped"
   local wf="$here/packs/redline/redline-guard.yml"
   grep -Eq '^  pull_request_target:' "$wf" || why 'event'
-  grep -Fxq '    types: [opened, synchronize, reopened, labeled, unlabeled]' "$wf" || why 'event types'
+  grep -Eq '^    types: \[opened, synchronize, reopened\]( +#.*)?$' "$wf" || why 'event types'
+  if sed 's/#.*//' "$wf" | grep -Eq 'labeled|pull_request_review'; then why 'a label or review event'; fi
+  grep -Eq '^  pull-requests: read( +#.*)?$' "$wf" || why 'pull-requests: read'
+  if grep -Eq ':[[:space:]]*write' "$wf"; then why 'a write scope'; fi
+  grep -Eq '^          GITHUB_TOKEN: \$\{\{ github\.token \}\}( +#.*)?$' "$wf" || why 'GITHUB_TOKEN for the guard step'
   if grep -Eq '^[[:space:]]*(-[[:space:]]*)?if:' "$wf"; then why 'a condition could skip the required job'; fi
   if grep -Eq 'github\.event\.(label|sender|pull_request\.(title|body|labels|head\.ref))' "$wf"; then why 'untrusted interpolation'; fi
   [ "$(grep -o 'actions/checkout@[0-9a-f]*' "$wf")" = "$(grep -o 'actions/checkout@[0-9a-f]*' "$here/packs/rust/cleanroom-diff.yml")" ] || why 'checkout pin'
