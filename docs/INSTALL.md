@@ -86,7 +86,8 @@ replaces the approval on every PR with a third check, `redline-guard`.
   The step summary lists sealed paths, declared profile and the lock delta.
 - **Gaps** — follow the gap template and remove answered markers. The entire head tree is checked.
 - **Red lines** — with auto-merge installed, a human [reviews and approves](AUTO_MERGE.md#approve-a-hard-red-line)
-  the listed changes. Exit status 2 means a rule file or the event could not be read.
+  the listed changes and reruns the failed job. Exit status 2 means a rule file, the event
+  or the PR's reviews could not be read.
 - **Dependencies** — inspect rejected links, workspace membership and cargo-deny
   output. Correct the tree and push a commit. A body edit cannot resolve this failure.
 

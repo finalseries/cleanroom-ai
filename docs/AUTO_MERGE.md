@@ -47,11 +47,13 @@ Start from a working [installation](INSTALL.md).
 2. Copy [redline-guard.sh](../packs/redline/redline-guard.sh), `redline-common.txt` and the chosen rule set to `.github/cleanroom/`. Make the script executable in git.
 3. Add an `approver <login>` line for each human approver. Without one, nothing can be approved.
 4. Append [contract/AUTO_MERGE.md](../contract/AUTO_MERGE.md) to root `AGENTS.md`. Add the project's test jobs to its `CHECKS` line. For an extension remove `cleanroom-deps`.
-5. Create the label `redline-approved`.
-6. Allow `.github/workflows/redline-guard.yml` for `pull_request_target` in the [Actions policy](INSTALL.md#protect-the-default-branch).
+5. Allow `.github/workflows/redline-guard.yml` for `pull_request_target` in the [Actions policy](INSTALL.md#protect-the-default-branch).
 
-The agent needs **its own GitHub account**. The guard compares the login that added the
-label with the approver list. An agent using your login can approve its own red lines.
+The agent needs **its own GitHub account**, and it is never an approver. A hard red line
+is approved with an ordinary review approval from an approver account, and GitHub does not
+let an account approve its own pull request. A pull request opened from an approver's
+login therefore can never pass a red line, and an agent using that login would be the one
+approving. The agent must not press Approve from any account.
 
 A browser extension has no Cargo workspace, so install `cleanroom-diff` without
 `cleanroom-deps`. No gate then checks npm licenses. Check them when you approve a
@@ -69,10 +71,12 @@ Rulesets must be enforced for your plan and repository visibility. Change the
 - [ ] Turn on **Allow auto-merge** and **Automatically delete head branches**.
 - [ ] Prove it with three test PRs from the agent account. A routine change merges with
   no human. A change to an owned file waits for its code owner. A hard red line stays
-  blocked after the agent adds the label itself. GitHub's documentation does not say how
-  code-owner review behaves with 0 approvals, so rely on this result.
+  blocked until you approve the PR and rerun the failed job, and passes then. GitHub's
+  documentation does not say how code-owner review behaves with 0 approvals, so rely on
+  this result.
 
-A red line in an owned file needs both a code-owner review and the label.
+A red line in an owned file needs a code-owner review and an approver's approval. One
+approval from an approver who is also the code owner covers both.
 
 ### Without enforced rules
 
@@ -84,10 +88,37 @@ where you accept that.
 ## Approve a hard red line
 
 1. Read the findings in the `redline-guard` job summary and review the diff at that commit.
-2. From an approver account add `redline-approved`, on its own and after any other label.
-   The new run passes and records who approved which commit.
-3. After any later push, review again, remove the label and add it again.
+2. From an approver account approve the PR once: **Review changes**, **Approve**. The
+   approval is for the head commit you reviewed. The guard reads the PR's reviews and
+   passes when an approver's latest state-setting review (approved, changes requested
+   or dismissed) is an approval of exactly that head. A later comment changes nothing.
+3. An approval does not start a run. Rerun the failed one, as the job log and summary say:
 
-With auto-merge already on, approval lets the PR merge as soon as the checks pass.
-To take an approval back, close the PR. Removing the label may come too late.
-See the [limits](../LIMITS.md#known-limitations).
+   ```bash
+   gh run rerun <run id> --failed
+   ```
+
+   GitHub allows a rerun for 30 days. The rerun checks the same head with the same rules
+   as the original run, so if `main` changed `.github/` in between, have the branch
+   updated instead, which needs a new approval anyway.
+4. After any later push the head is new and the approval does not cover it. Review the new
+   commit, approve again and rerun the new failed run.
+
+With auto-merge already on, approval and a green rerun let the PR merge as soon as the
+other checks pass. Before the rerun, dismissing the approval or requesting changes takes it
+back. After it, close the PR. See the [limits](../LIMITS.md#known-limitations).
+
+## Upgrade from the label
+
+Until December 2026 the guard passed a red line when an approver added the label
+`redline-approved` in the same event. To move a project to review approvals:
+
+1. Replace `.github/workflows/redline-guard.yml`, `.github/cleanroom/redline-guard.sh` and
+   the comment at the top of `.github/cleanroom/redline-common.txt` with the current pack
+   files. Keep your `approver` and rule lines. The workflow gains `pull-requests: read`
+   and loses the `labeled` and `unlabeled` events; the step gets the job's own token.
+2. Replace the auto-merge block in `AGENTS.md` with the current [contract/AUTO_MERGE.md](../contract/AUTO_MERGE.md).
+3. Delete the label `redline-approved`. It no longer does anything. An open PR that
+   carries it needs a review approval of its head and a rerun instead.
+4. Check that no PR is opened from an approver's account, or its red lines can never be
+   approved.

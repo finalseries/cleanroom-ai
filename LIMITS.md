@@ -19,7 +19,7 @@ This is an engineering workflow. **Not legal advice.**
 | Gap gate | Searches the head tree outside `specs/` for markers. If present, `specs/GAPS.md` must be a regular UTF-8 file in the template format. Each entry must be resolved with a requirement ID found in the specs. | Correctness of the cited answer. |
 | Dependency gate | Rejects unapproved symlinks and gitlinks. Removes PR Cargo, toolchain and deny configuration. Checks workspace membership, direct path boundaries and cargo-deny licenses, sources and bans under base policy. | Security advisories, truthful license metadata and all transitive path resolution. |
 | Lock delta | Reports changes in package name, version and source. Missing lockfiles count as empty. Read errors, non-regular files and malformed tracked fields fail the job. | Checksums, dependency lists and full TOML validation. |
-| Redline guard, [opt-in](docs/AUTO_MERGE.md) | Changed paths, added lines and falling test counts against base rules. Passes a hit only when a listed approver added the label for that head commit. | Changes no pattern describes, whether the independent review took place and who was behind the approver's account. |
+| Redline guard, [opt-in](docs/AUTO_MERGE.md) | Changed paths, added lines and falling test counts against base rules. Passes a hit only when, in the PR's reviews read from the GitHub API, a listed approver's latest approval, request for changes or dismissal is an approval of that head commit. | Changes no pattern describes, whether the independent review took place and who was behind the approver's account. |
 | Ruleset and CODEOWNERS | With enforcement and separate identities, owned changes need human review and both required checks must pass on an up-to-date branch. | An owner's own token cannot establish that separation. Green checks use the existing policy even when the PR changes it. |
 
 ## Which copyright notices the diff gate reads
@@ -87,8 +87,9 @@ names another license or holder after the closing backtick therefore passes.
   pass. The independent reviewer has to catch them. An `added-code` rule tells Rust test code
   by its path and layout and does not parse it. Shipped code laid out as a test module, or a file
   under `tests/` that shipped code includes, passes that rule. Text inside NUL bytes or other encodings
-  is left to `cleanroom-diff`. An approval belongs to one label event. Re-running that
-  event's job passes again for the same commit even after the label is removed.
+  is left to `cleanroom-diff`. An approval does not start a run: a human reruns the failed
+  job, and only then does the guard read the reviews. A dismissal before the rerun blocks
+  again; a merge that auto-merge already made stands.
   `keep-total` counts lines, so a new trivial test makes up for a deleted one. `lock` does not see
   third-party code copied into the repository, or a new version of a known package. A `release`
   line stops nothing: it is only as good as the review before the release.
